@@ -7,8 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip Bcore
-        run: if [ -f Bcore.zip ]; then unzip -o Bcore.zip; fi
+      - name: Unzip all modules
+        run: |
+          for zip in Bcore.zip black-reflection.zip compiler.zip; do
+            if [ -f "$zip" ]; then
+              unzip -o "$zip"
+            fi
+          done
       - name: Create project files
         run: bash create_files.sh
       - uses: actions/setup-java@v4
