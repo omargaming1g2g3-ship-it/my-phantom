@@ -28,7 +28,7 @@ org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 END_PHANTOM
 
 cat > app/build.gradle << 'END_PHANTOM'
-plugins { id 'com.android.application' version '8.5.0' }
+plugins { id 'com.android.application' }
 android {
     namespace 'com.phantom.loader'
     compileSdk 34
