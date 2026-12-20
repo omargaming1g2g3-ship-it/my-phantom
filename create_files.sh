@@ -14,8 +14,11 @@ END_PHANTOM
 cat > build.gradle << 'END_PHANTOM'
 buildscript {
     ext {
+        compileSdk = 34
         compileSdkVersion = 34
+        minSdk = 29
         minSdkVersion = 29
+        targetSdk = 34
         targetSdkVersion = 34
         buildToolsVersion = "34.0.0"
         supportLibVersion = "28.0.0"
