@@ -9,6 +9,8 @@ cat > settings.gradle << 'END_PHANTOM'
 rootProject.name = "phantom"
 include ':app'
 include ':Bcore'
+include ':black-reflection'
+include ':compiler'
 END_PHANTOM
 
 cat > build.gradle << 'END_PHANTOM'
