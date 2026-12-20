@@ -1,31 +1,17 @@
-name: Build APK
-on:
-  push: { branches: [ main, master ] }
-  workflow_dispatch:
+#!/bin/bash
+set -e
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+mkdir -p app/src/main/java/com/phantom/loader
+mkdir -p app/src/main/cpp
+mkdir -p app/src/main/res/values
 
-      - name: Unzip Bcore
-        run: |
-          if [ -f Bcore.zip ]; then unzip -o Bcore.zip; fi
-
-      - name: Create project files
-        run: |
-          mkdir -p app/src/main/java/com/phantom/loader
-          mkdir -p app/src/main/cpp
-          mkdir -p app/src/main/res/values
-
-          cat > settings.gradle << 'END_PHANTOM'
+cat > settings.gradle << 'END_PHANTOM'
 rootProject.name = "phantom"
 include ':app'
 include ':Bcore'
 END_PHANTOM
 
-          cat > build.gradle << 'END_PHANTOM'
+cat > build.gradle << 'END_PHANTOM'
 buildscript {
     repositories { google(); mavenCentral() }
     dependencies { classpath 'com.android.tools.build:gradle:8.5.0' }
@@ -35,13 +21,13 @@ allprojects {
 }
 END_PHANTOM
 
-          cat > gradle.properties << 'END_PHANTOM'
+cat > gradle.properties << 'END_PHANTOM'
 android.useAndroidX=true
 android.enableJetifier=true
 org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 END_PHANTOM
 
-          cat > app/build.gradle << 'END_PHANTOM'
+cat > app/build.gradle << 'END_PHANTOM'
 plugins { id 'com.android.application' version '8.5.0' }
 android {
     namespace 'com.phantom.loader'
@@ -75,7 +61,7 @@ dependencies {
 }
 END_PHANTOM
 
-          cat > app/proguard-rules.pro << 'END_PHANTOM'
+cat > app/proguard-rules.pro << 'END_PHANTOM'
 -keep class com.phantom.loader.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 -keep class top.niunaijun.blackbox.** { *; }
@@ -84,7 +70,7 @@ END_PHANTOM
 -dontwarn com.blackbox.**
 END_PHANTOM
 
-          cat > app/src/main/AndroidManifest.xml << 'END_PHANTOM'
+cat > app/src/main/AndroidManifest.xml << 'END_PHANTOM'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
@@ -121,14 +107,14 @@ END_PHANTOM
 </manifest>
 END_PHANTOM
 
-          cat > app/src/main/res/values/strings.xml << 'END_PHANTOM'
+cat > app/src/main/res/values/strings.xml << 'END_PHANTOM'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Phantom</string>
 </resources>
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/AgentLoader.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/AgentLoader.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import java.io.File;
@@ -154,7 +140,7 @@ public final class AgentLoader {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/PhantomApp.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/PhantomApp.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.app.Application;
 import android.content.Context;
@@ -224,7 +210,7 @@ public class PhantomApp extends Application {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/InjectProvider.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/InjectProvider.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -240,7 +226,7 @@ public class InjectProvider extends ContentProvider {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/MainActivity.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/MainActivity.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -342,7 +328,7 @@ public class MainActivity extends Activity {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/OverlayService.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/OverlayService.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -438,7 +424,7 @@ public class OverlayService extends Service {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/LiveState.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/LiveState.java << 'END_PHANTOM'
 package com.phantom.loader;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -460,7 +446,7 @@ public final class LiveState {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/ModMenuView.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/ModMenuView.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.graphics.Color;
@@ -729,7 +715,7 @@ public class ModMenuView extends LinearLayout {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/EspCanvas.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/EspCanvas.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -817,7 +803,7 @@ public class EspCanvas extends View {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/RadarView.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/RadarView.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -860,7 +846,7 @@ public class RadarView extends View {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/FovSliderView.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/FovSliderView.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.graphics.Color;
@@ -916,7 +902,7 @@ public class FovSliderView extends View {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/EncryptedPrefs.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/EncryptedPrefs.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -984,7 +970,7 @@ public final class EncryptedPrefs {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/AgentBridge.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/AgentBridge.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.net.LocalSocket;
@@ -1166,7 +1152,7 @@ public final class AgentBridge {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/AgentCmd.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/AgentCmd.java << 'END_PHANTOM'
 package com.phantom.loader;
 public final class AgentCmd {
     public static final int AIM_ENABLE = 1, AIM_DISABLE = 2, AIM_FOV = 3, MAX_DIST = 4;
@@ -1175,7 +1161,7 @@ public final class AgentCmd {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/EspState.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/EspState.java << 'END_PHANTOM'
 package com.phantom.loader;
 public final class EspState {
     public static volatile long cameraAddress = 0, moduleBase = 0;
@@ -1223,7 +1209,7 @@ public final class EspState {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/Diag.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/Diag.java << 'END_PHANTOM'
 package com.phantom.loader;
 public final class Diag {
     public static volatile boolean attached = false;
@@ -1241,7 +1227,7 @@ public final class Diag {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/Stealth.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/Stealth.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.os.Build;
@@ -1287,7 +1273,7 @@ public final class Stealth {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/NativeGuard.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/NativeGuard.java << 'END_PHANTOM'
 package com.phantom.loader;
 public final class NativeGuard {
     static { System.loadLibrary("guard"); }
@@ -1302,7 +1288,7 @@ public final class NativeGuard {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/SandboxLauncher.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/SandboxLauncher.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 import android.util.Log;
@@ -1341,7 +1327,7 @@ public final class SandboxLauncher {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/Offsets.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/Offsets.java << 'END_PHANTOM'
 package com.phantom.loader;
 import android.content.Context;
 public final class Offsets {
@@ -1353,7 +1339,7 @@ public final class Offsets {
 }
 END_PHANTOM
 
-          cat > app/src/main/java/com/phantom/loader/AimService.java << 'END_PHANTOM'
+cat > app/src/main/java/com/phantom/loader/AimService.java << 'END_PHANTOM'
 package com.phantom.loader;
 public final class AimService {
     public static void start() {
@@ -1367,7 +1353,7 @@ public final class AimService {
 }
 END_PHANTOM
 
-          cat > app/src/main/cpp/CMakeLists.txt << 'END_PHANTOM'
+cat > app/src/main/cpp/CMakeLists.txt << 'END_PHANTOM'
 cmake_minimum_required(VERSION 3.22.1)
 project("phantom")
 add_library(guard SHARED guard.cpp)
@@ -1380,7 +1366,7 @@ target_compile_options(guard PRIVATE -O2 -flto -fvisibility=hidden)
 target_compile_options(hwui_ext PRIVATE -O2 -flto -fvisibility=hidden)
 END_PHANTOM
 
-          cat > app/src/main/cpp/phantom_shm.h << 'END_PHANTOM'
+cat > app/src/main/cpp/phantom_shm.h << 'END_PHANTOM'
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -1433,7 +1419,7 @@ static_assert(sizeof(PhantomShm)               == 17464, "shm.total");
 #endif
 END_PHANTOM
 
-          cat > app/src/main/cpp/safe_mem.h << 'END_PHANTOM'
+cat > app/src/main/cpp/safe_mem.h << 'END_PHANTOM'
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -1446,7 +1432,7 @@ extern "C" {
 }
 END_PHANTOM
 
-          cat > app/src/main/cpp/safe_mem.cpp << 'END_PHANTOM'
+cat > app/src/main/cpp/safe_mem.cpp << 'END_PHANTOM'
 #define _GNU_SOURCE
 #include "safe_mem.h"
 #include <signal.h>
@@ -1501,7 +1487,7 @@ uintptr_t phantom_find_module(const char* name) {
 }
 END_PHANTOM
 
-          cat > app/src/main/cpp/ue.cpp << 'END_PHANTOM'
+cat > app/src/main/cpp/ue.cpp << 'END_PHANTOM'
 #include "phantom_shm.h"
 #include "safe_mem.h"
 #include <cstring>
@@ -1906,7 +1892,7 @@ extern "C" int ue_fill_vehicles(const float* camPos, const float* camRot, float 
 }
 END_PHANTOM
 
-          cat > app/src/main/cpp/dumper.cpp << 'END_PHANTOM'
+cat > app/src/main/cpp/dumper.cpp << 'END_PHANTOM'
 #define _GNU_SOURCE
 #include <link.h>
 #include <cstdint>
@@ -2068,7 +2054,7 @@ extern "C" bool phantom_dump_offsets(uint64_t* out_uw, uint64_t* out_gn, uint64_
 }
 END_PHANTOM
 
-          cat > app/src/main/cpp/agent.cpp << 'END_PHANTOM'
+cat > app/src/main/cpp/agent.cpp << 'END_PHANTOM'
 #define _GNU_SOURCE
 #include <jni.h>
 #include <pthread.h>
@@ -2408,7 +2394,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
 }
 END_PHANTOM
 
-          cat > app/src/main/cpp/guard.cpp << 'END_PHANTOM'
+cat > app/src/main/cpp/guard.cpp << 'END_PHANTOM'
 #include <jni.h>
 #include <android/log.h>
 #include <cstdio>
@@ -2518,7 +2504,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_phantom_loader_NativeGuard_deviceF
 }
 END_PHANTOM
 
-          cat > app/src/main/cpp/stealth_hooks.cpp << 'END_PHANTOM'
+cat > app/src/main/cpp/stealth_hooks.cpp << 'END_PHANTOM'
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -2673,33 +2659,4 @@ extern "C" void stealth_hooks_install() {
 }
 END_PHANTOM
 
-          echo "All 36 files created in app/ and root"
-
-      - name: Install Gradle
-        run: |
-          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
-          unzip -q gradle-8.7-bin.zip
-          echo "$PWD/gradle-8.7/bin" >> $GITHUB_PATH
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v3
-
-      - name: Setup NDK
-        run: |
-          echo "y" | sdkmanager "ndk;26.1.10909125"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> $GITHUB_ENV
-
-      - name: Create local.properties
-        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
-
-      - name: Build APK
-        run: gradle assembleDebug --stacktrace
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Phantom-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+echo "All files created"
