@@ -31,12 +31,12 @@ cat > app/build.gradle << 'END_PHANTOM'
 plugins { id 'com.android.application' }
 android {
     namespace 'com.phantom.loader'
-    compileSdk 34
+    compileSdkVersion 34
     ndkVersion "26.1.10909125"
     defaultConfig {
         applicationId 'com.phantom.loader'
-        minSdk 29
-        targetSdk 34
+        minSdkVersion 29
+        targetSdkVersion 34
         versionCode 1
         versionName '1.0'
         ndk { abiFilters 'arm64-v8a' }
