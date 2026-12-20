@@ -1,0 +1,32 @@
+name: Build APK
+on:
+  push: { branches: [ main, master ] }
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip Bcore
+        run: if [ -f Bcore.zip ]; then unzip -o Bcore.zip; fi
+      - name: Create project files
+        run: bash create_files.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Setup NDK
+        run: |
+          echo "y" | sdkmanager "ndk;26.1.10909125"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> $GITHUB_ENV
+      - run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+      - name: Build
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q gradle-8.7-bin.zip
+          ./gradle-8.7/bin/gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phantom-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
