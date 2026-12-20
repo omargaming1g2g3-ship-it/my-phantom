@@ -13,6 +13,14 @@ END_PHANTOM
 
 cat > build.gradle << 'END_PHANTOM'
 buildscript {
+    ext {
+        compileSdkVersion = 34
+        minSdkVersion = 29
+        targetSdkVersion = 34
+        buildToolsVersion = "34.0.0"
+        supportLibVersion = "28.0.0"
+        androidxVersion = "1.6.1"
+    }
     repositories { google(); mavenCentral() }
     dependencies { classpath 'com.android.tools.build:gradle:8.5.0' }
 }
