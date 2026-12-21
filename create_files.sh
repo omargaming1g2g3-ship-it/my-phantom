@@ -26,20 +26,28 @@ buildscript {
     ext {
         compileSdk = 35
         compileSdkVersion = 35
-        minSdk = 21
-        minSdkVersion = 21
-        targetSdk = 28
-        targetSdkVersion = 28
+        minSdk = 26
+        minSdkVersion = 26
+        targetSdk = 34
+        targetSdkVersion = 34
         buildToolsVersion = "34.0.0"
         supportLibVersion = "28.0.0"
         androidxVersion = "1.6.1"
-        ndkVersion = "29.0.13846066"
+        ndkVersion = "26.1.10909125"
     }
-    repositories { google(); mavenCentral(); maven { url 'https://jitpack.io' } }
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' }
+    }
     dependencies { classpath 'com.android.tools.build:gradle:8.5.0' }
 }
 allprojects {
-    repositories { google(); mavenCentral(); maven { url 'https://jitpack.io' } }
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' }
+    }
 }
 END_PHANTOM
 
@@ -115,6 +123,11 @@ cat > app/src/main/AndroidManifest.xml << 'END_PHANTOM'
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <provider
+            android:name=".InjectProvider"
+            android:authorities="com.phantom.loader.inject"
+            android:exported="false"
+            android:enabled="true"/>
         <service android:name=".OverlayService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -186,19 +199,33 @@ public class PhantomApp extends Application {
     }
     private boolean isGuestProcess() {
         String n = currentProcessName();
-        if (n == null) return false;
-        return n.contains(":p") || n.contains(".p0") || n.contains(".p1");
+        if (n != null) {
+            if (n.contains(":p")) return true;
+            if (n.contains(":sandbox")) return true;
+            if (n.startsWith(getPackageName() + ":")) return true;
+        }
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream("/proc/self/maps")))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.contains("libUE4.so")) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
     private String currentProcessName() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream("/proc/self/cmdline")))) {
+            String line = r.readLine();
+            if (line != null) {
+                String n = line.replace("\0", "").trim();
+                if (!n.isEmpty()) return n;
+            }
+        } catch (Throwable ignored) {}
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             String n = android.app.Application.getProcessName();
             if (n != null) return n;
         }
-        try (java.io.BufferedReader r = new java.io.BufferedReader(
-                new java.io.InputStreamReader(new java.io.FileInputStream("/proc/self/cmdline")))) {
-            String line = r.readLine();
-            if (line != null) return line.replace("\0", "").trim();
-        } catch (Throwable ignored) {}
         return null;
     }
     public static List<String> findAllPubgPackages(Context ctx) {
@@ -224,6 +251,22 @@ public class PhantomApp extends Application {
         List<String> all = findAllPubgPackages(ctx);
         return all.isEmpty() ? null : all.get(0);
     }
+}
+END_PHANTOM
+
+cat > app/src/main/java/com/phantom/loader/InjectProvider.java << 'END_PHANTOM'
+package com.phantom.loader;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.net.Uri;
+public class InjectProvider extends ContentProvider {
+    @Override public boolean onCreate() { AgentLoader.load(getContext()); return true; }
+    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+    @Override public String getType(Uri u) { return null; }
+    @Override public Uri insert(Uri u, ContentValues v) { return null; }
+    @Override public int delete(Uri u, String s, String[] a) { return 0; }
+    @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
 }
 END_PHANTOM
 
@@ -1052,14 +1095,10 @@ public final class AgentBridge {
     }
     private static void parse(ByteBuffer b) {
         if (b.getInt(OFF_MAGIC) != 0x5048414E) return;
-        int s1, s2, pCount, lCount, vCount;
-        do {
-            s1 = b.getInt(OFF_SEQ);
-            pCount = b.getInt(OFF_PCOUNT);
-            lCount = b.getInt(OFF_LCOUNT);
-            vCount = b.getInt(OFF_VCOUNT);
-            s2 = b.getInt(OFF_SEQ);
-        } while (s1 != s2 || (s1 & 1) != 0);
+        if ((b.getInt(OFF_SEQ) & 1) != 0) return;
+        int pCount = b.getInt(OFF_PCOUNT);
+        int lCount = b.getInt(OFF_LCOUNT);
+        int vCount = b.getInt(OFF_VCOUNT);
         Diag.attached = b.getInt(OFF_ATTACHED) != 0;
         Diag.pid = b.getInt(OFF_PID);
         Diag.moduleBase = b.getLong(OFF_MODULE);
@@ -2073,12 +2112,14 @@ cat > app/src/main/cpp/agent.cpp << 'END_PHANTOM'
 #include <sys/un.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <cerrno>
+#include <cstddef>
 #include <android/log.h>
 #include "phantom_shm.h"
 #include "safe_mem.h"
@@ -2399,6 +2440,7 @@ static void* socket_loop(void*) {
 }
 __attribute__((constructor))
 static void agent_ctor() {
+    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     build_sock_names();
     memset(g_shm, 0, sizeof(PhantomShm));
     g_shm->magic    = PHANTOM_SHM_MAGIC;
@@ -2540,6 +2582,7 @@ cat > app/src/main/cpp/stealth_hooks.cpp << 'END_PHANTOM'
 #include <sys/syscall.h>
 #include <link.h>
 #include <cerrno>
+#include <dirent.h>
 #include "safe_mem.h"
 static bool is_hidden(const char* s) {
     if (!s) return false;
@@ -2549,9 +2592,12 @@ static bool is_hidden(const char* s) {
 }
 static bool is_maps_path(const char* p) {
     if (!p) return false;
-    if (strcmp(p, "/proc/self/maps") == 0) return true;
-    if (strncmp(p, "/proc/", 6) == 0 && strstr(p, "/maps")) return true;
-    return false;
+    if (strncmp(p, "/proc/", 6) != 0) return false;
+    return strstr(p, "/maps") != nullptr || strstr(p, "/smaps") != nullptr;
+}
+static bool is_map_files_dir(const char* p) {
+    if (!p) return false;
+    return strstr(p, "/map_files") != nullptr;
 }
 static void* build_trampoline(void* target) {
     void* mem = mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE,
@@ -2594,7 +2640,11 @@ static bool install_branch(void* target, void* hook) {
     return true;
 }
 static FILE* (*g_call_fopen)(const char*, const char*) = nullptr;
+static FILE* (*g_call_fopen64)(const char*, const char*) = nullptr;
 static int   (*g_call_open)(const char*, int, ...) = nullptr;
+static int   (*g_call_open64)(const char*, int, ...) = nullptr;
+static int   (*g_call_openat)(int, const char*, int, ...) = nullptr;
+static DIR*  (*g_call_opendir)(const char*) = nullptr;
 static int   (*g_call_dl)(int (*)(struct dl_phdr_info*, size_t, void*), void*) = nullptr;
 static FILE* filtered_maps_file() {
     int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", 0, 0);
@@ -2611,6 +2661,21 @@ static FILE* filtered_maps_file() {
     lseek(dst, 0, SEEK_SET);
     return fdopen(dst, "r");
 }
+static int filtered_maps_fd() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", 0, 0);
+    if (src < 0) return -1;
+    int dst = (int) syscall(__NR_memfd_create, "m", 0);
+    if (dst < 0) { close(src); return -1; }
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return -1; }
+    char line[2048];
+    while (fgets(line, sizeof(line), sf)) {
+        if (!is_hidden(line)) write(dst, line, strlen(line));
+    }
+    fclose(sf);
+    lseek(dst, 0, SEEK_SET);
+    return dst;
+}
 static FILE* hook_fopen(const char* p, const char* m) {
     if (is_maps_path(p)) {
         FILE* f = filtered_maps_file();
@@ -2619,24 +2684,18 @@ static FILE* hook_fopen(const char* p, const char* m) {
     if (!g_call_fopen) return nullptr;
     return g_call_fopen(p, m);
 }
+static FILE* hook_fopen64(const char* p, const char* m) {
+    if (is_maps_path(p)) {
+        FILE* f = filtered_maps_file();
+        if (f) return f;
+    }
+    if (!g_call_fopen64) return nullptr;
+    return g_call_fopen64(p, m);
+}
 static int hook_open(const char* p, int flags, ...) {
     if (is_maps_path(p)) {
-        int fd = (int) syscall(__NR_memfd_create, "m", 0);
-        if (fd >= 0) {
-            int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", 0, 0);
-            if (src >= 0) {
-                FILE* sf = fdopen(src, "r");
-                if (sf) {
-                    char line[2048];
-                    while (fgets(line, sizeof(line), sf)) {
-                        if (!is_hidden(line)) write(fd, line, strlen(line));
-                    }
-                    fclose(sf);
-                } else close(src);
-            }
-            lseek(fd, 0, SEEK_SET);
-            return fd;
-        }
+        int fd = filtered_maps_fd();
+        if (fd >= 0) return fd;
     }
     int mode = 0;
     if (flags & (O_CREAT | O_TMPFILE)) {
@@ -2648,6 +2707,41 @@ static int hook_open(const char* p, int flags, ...) {
     if (!g_call_open) return -1;
     return g_call_open(p, flags, mode);
 }
+static int hook_open64(const char* p, int flags, ...) {
+    if (is_maps_path(p)) {
+        int fd = filtered_maps_fd();
+        if (fd >= 0) return fd;
+    }
+    int mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, int);
+        va_end(ap);
+    }
+    if (!g_call_open64) return -1;
+    return g_call_open64(p, flags, mode);
+}
+static int hook_openat(int dirfd, const char* p, int flags, ...) {
+    if (is_maps_path(p)) {
+        int fd = filtered_maps_fd();
+        if (fd >= 0) return fd;
+    }
+    int mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, int);
+        va_end(ap);
+    }
+    if (!g_call_openat) { errno = ENOSYS; return -1; }
+    return g_call_openat(dirfd, p, flags, mode);
+}
+static DIR* hook_opendir(const char* p) {
+    if (is_map_files_dir(p)) { errno = ENOENT; return nullptr; }
+    if (!g_call_opendir) { errno = ENOSYS; return nullptr; }
+    return g_call_opendir(p);
+}
 struct DlCtx {
     int (*cb)(struct dl_phdr_info*, size_t, void*);
     void* data;
@@ -2658,21 +2752,46 @@ static int dl_wrap(struct dl_phdr_info* info, size_t sz, void* d) {
     return c->cb(info, sz, c->data);
 }
 static int hook_dl(int (*cb)(struct dl_phdr_info*, size_t, void*), void* data) {
-    if (!g_call_dl) return -1;
+    if (!g_call_dl) return 0;
     DlCtx c{ cb, data };
     return g_call_dl(dl_wrap, &c);
 }
 extern "C" void stealth_hooks_install() {
     void* p;
+    void* p64;
     p = dlsym(RTLD_DEFAULT, "fopen");
     if (p) {
         g_call_fopen = (FILE*(*)(const char*, const char*)) build_trampoline(p);
         if (g_call_fopen) install_branch(p, (void*) hook_fopen);
     }
+    p64 = dlsym(RTLD_DEFAULT, "fopen64");
+    if (p64 && p64 != p) {
+        g_call_fopen64 = (FILE*(*)(const char*, const char*)) build_trampoline(p64);
+        if (g_call_fopen64) install_branch(p64, (void*) hook_fopen64);
+    } else if (p64 == p) {
+        g_call_fopen64 = g_call_fopen;
+    }
     p = dlsym(RTLD_DEFAULT, "open");
     if (p) {
         g_call_open = (int(*)(const char*, int, ...)) build_trampoline(p);
         if (g_call_open) install_branch(p, (void*) hook_open);
+    }
+    p64 = dlsym(RTLD_DEFAULT, "open64");
+    if (p64 && p64 != p) {
+        g_call_open64 = (int(*)(const char*, int, ...)) build_trampoline(p64);
+        if (g_call_open64) install_branch(p64, (void*) hook_open64);
+    } else if (p64 == p) {
+        g_call_open64 = g_call_open;
+    }
+    p = dlsym(RTLD_DEFAULT, "openat");
+    if (p) {
+        g_call_openat = (int(*)(int, const char*, int, ...)) build_trampoline(p);
+        if (g_call_openat) install_branch(p, (void*) hook_openat);
+    }
+    p = dlsym(RTLD_DEFAULT, "opendir");
+    if (p) {
+        g_call_opendir = (DIR*(*)(const char*)) build_trampoline(p);
+        if (g_call_opendir) install_branch(p, (void*) hook_opendir);
     }
     p = dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
     if (p) {
@@ -2683,53 +2802,10 @@ extern "C" void stealth_hooks_install() {
 }
 END_PHANTOM
 
-cat > black-reflection/build.gradle.kts << 'END_PHANTOM'
-plugins {
-    id("com.android.library")
-}
+for f in Bcore/build.gradle Bcore/build.gradle.kts black-reflection/build.gradle black-reflection/build.gradle.kts compiler/build.gradle compiler/build.gradle.kts; do
+    if [ -f "$f" ]; then
+        sed -i 's/FreeReflection:3\.2\.2/FreeReflection:3.2.0/g' "$f" || true
+    fi
+done
 
-android {
-    namespace = "top.niunaijun.blackreflection"
-    compileSdk = rootProject.extra["compileSdkVersion"] as Int
-
-    defaultConfig {
-        minSdk = rootProject.extra["minSdk"] as Int
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-}
-END_PHANTOM
-
-cat > compiler/build.gradle.kts << 'END_PHANTOM'
-plugins {
-    id("com.android.library")
-}
-
-android {
-    namespace = "top.niunaijun.blackreflection.compiler"
-    compileSdk = rootProject.extra["compileSdkVersion"] as Int
-
-    defaultConfig {
-        minSdk = rootProject.extra["minSdk"] as Int
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-}
-
-dependencies {
-    implementation(project(":black-reflection"))
-    compileOnly("com.google.auto.service:auto-service:1.1.1")
-    implementation("com.squareup:javapoet:1.13.0")
-    annotationProcessor("com.google.auto.service:auto-service:1.1.1")
-}
-END_PHANTOM
-
-sed -i 's/JavaVersion\.VERSION_21/JavaVersion.VERSION_17/g' Bcore/build.gradle
-
-echo "PHANTOM scripts generated. Run: ./gradlew assembleRelease"
+echo "All 36 files created and patched"
