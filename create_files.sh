@@ -2690,10 +2690,10 @@ plugins {
 
 android {
     namespace = "top.niunaijun.blackreflection"
-    compileSdk = rootProject.ext.compileSdkVersion
+    compileSdk = rootProject.extra["compileSdkVersion"] as Int
 
     defaultConfig {
-        minSdk = rootProject.ext.minSdk
+        minSdk = rootProject.extra["minSdk"] as Int
     }
 
     compileOptions {
@@ -2710,10 +2710,10 @@ plugins {
 
 android {
     namespace = "top.niunaijun.blackreflection.compiler"
-    compileSdk = rootProject.ext.compileSdkVersion
+    compileSdk = rootProject.extra["compileSdkVersion"] as Int
 
     defaultConfig {
-        minSdk = rootProject.ext.minSdk
+        minSdk = rootProject.extra["minSdk"] as Int
     }
 
     compileOptions {
