@@ -2817,8 +2817,10 @@ for f in Bcore/build.gradle Bcore/build.gradle.kts black-reflection/build.gradle
 done
 
 if [ -f "black-reflection/build.gradle.kts" ]; then
-    sed -i 's/id("java-library")/id("com.android.library")/' black-reflection/build.gradle.kts
-    cat >> black-reflection/build.gradle.kts << 'END_BLACK_REFLECTION'
+    cat > black-reflection/build.gradle.kts << 'END_BLACK_REFLECTION'
+plugins {
+    id("com.android.library")
+}
 android {
     namespace = "top.niunaijun.blackreflection"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -2830,8 +2832,8 @@ END_BLACK_REFLECTION
 fi
 
 if [ -f "black-reflection/build.gradle" ]; then
-    sed -i "s/apply plugin: 'java-library'/apply plugin: 'com.android.library'/g" black-reflection/build.gradle
-    cat >> black-reflection/build.gradle << 'END_BLACK_REFLECTION'
+    cat > black-reflection/build.gradle << 'END_BLACK_REFLECTION'
+apply plugin: 'com.android.library'
 android {
     namespace 'top.niunaijun.blackreflection'
     compileSdk rootProject.ext.compileSdkVersion
