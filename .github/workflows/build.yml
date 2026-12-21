@@ -53,7 +53,7 @@ jobs:
         run: sdkmanager "cmake;3.22.1"
 
       - name: Install build-tools
-        run: sdkmanager "build-tools;34.0.0"
+        run: sdkmanager "build-tools;35.0.0"
 
       - name: Run create_files.sh
         run: |
