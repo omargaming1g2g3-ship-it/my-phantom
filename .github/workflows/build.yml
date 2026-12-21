@@ -23,7 +23,7 @@ jobs:
               unzip -q -o "${name}.zip" -d "${name}"
               if [ ! -f "${name}/build.gradle" ] && [ ! -f "${name}/build.gradle.kts" ]; then
                 FIRST=$(ls -d "${name}"/*/ 2>/dev/null | head -1)
-                if [ -n "$FIRST" ] && [ -f "${FIRST}build.gradle" ]; then
+                if [ -n "$FIRST" ] && { [ -f "${FIRST}build.gradle" ] || [ -f "${FIRST}build.gradle.kts" ]; }; then
                   echo ">>> flattening ${FIRST}"
                   mv "${FIRST}"* "${name}/"
                   rmdir "${FIRST}" 2>/dev/null || true
