@@ -21,7 +21,6 @@ jobs:
               echo ">>> extracting ${name}.zip"
               mkdir -p "${name}"
               unzip -q -o "${name}.zip" -d "${name}"
-              # if zip nested a single folder, flatten it
               if [ ! -f "${name}/build.gradle" ] && [ ! -f "${name}/build.gradle.kts" ]; then
                 FIRST=$(ls -d "${name}"/*/ 2>/dev/null | head -1)
                 if [ -n "$FIRST" ] && [ -f "${FIRST}build.gradle" ]; then
@@ -32,7 +31,6 @@ jobs:
               fi
             fi
           done
-          echo "=== repo tree ==="
           ls -la
           for name in Bcore black-reflection compiler; do
             echo "=== ${name} ==="
@@ -47,6 +45,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
 
       - name: Install NDK 29.0.13846066
         run: |
