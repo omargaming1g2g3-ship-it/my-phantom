@@ -115,11 +115,6 @@ cat > app/src/main/AndroidManifest.xml << 'END_PHANTOM'
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <provider
-            android:name=".InjectProvider"
-            android:authorities="com.phantom.loader.inject"
-            android:exported="false"
-            android:enabled="true"/>
         <service android:name=".OverlayService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -229,22 +224,6 @@ public class PhantomApp extends Application {
         List<String> all = findAllPubgPackages(ctx);
         return all.isEmpty() ? null : all.get(0);
     }
-}
-END_PHANTOM
-
-cat > app/src/main/java/com/phantom/loader/InjectProvider.java << 'END_PHANTOM'
-package com.phantom.loader;
-import android.content.ContentProvider;
-import android.content.ContentValues;
-import android.database.Cursor;
-import android.net.Uri;
-public class InjectProvider extends ContentProvider {
-    @Override public boolean onCreate() { AgentLoader.load(getContext()); return true; }
-    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
-    @Override public String getType(Uri u) { return null; }
-    @Override public Uri insert(Uri u, ContentValues v) { return null; }
-    @Override public int delete(Uri u, String s, String[] a) { return 0; }
-    @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
 }
 END_PHANTOM
 
@@ -1073,7 +1052,14 @@ public final class AgentBridge {
     }
     private static void parse(ByteBuffer b) {
         if (b.getInt(OFF_MAGIC) != 0x5048414E) return;
-        int pCount = b.getInt(OFF_PCOUNT), lCount = b.getInt(OFF_LCOUNT), vCount = b.getInt(OFF_VCOUNT);
+        int s1, s2, pCount, lCount, vCount;
+        do {
+            s1 = b.getInt(OFF_SEQ);
+            pCount = b.getInt(OFF_PCOUNT);
+            lCount = b.getInt(OFF_LCOUNT);
+            vCount = b.getInt(OFF_VCOUNT);
+            s2 = b.getInt(OFF_SEQ);
+        } while (s1 != s2 || (s1 & 1) != 0);
         Diag.attached = b.getInt(OFF_ATTACHED) != 0;
         Diag.pid = b.getInt(OFF_PID);
         Diag.moduleBase = b.getLong(OFF_MODULE);
@@ -2087,12 +2073,12 @@ cat > app/src/main/cpp/agent.cpp << 'END_PHANTOM'
 #include <sys/un.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <time.h>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <cerrno>
-#include <ctime>
 #include <android/log.h>
 #include "phantom_shm.h"
 #include "safe_mem.h"
@@ -2127,6 +2113,11 @@ static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_state_client = -1;
 static char g_sock_ctl[32];
 static char g_sock_state[32];
+static uint64_t monotonic_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) ts.tv_nsec / 1000000ULL;
+}
 static float rd_f(uintptr_t a, float d = 0) {
     float v = 0;
     return phantom_safe_read(a, &v, 4) ? v : d;
@@ -2186,7 +2177,7 @@ static void load_offsets() {
     if (ue_base()) detect_offsets();
 }
 static void aim_tick() {
-    uint64_t now_ms = (uint64_t) (clock() * 1000 / CLOCKS_PER_SEC);
+    uint64_t now_ms = monotonic_ms();
     int best = -1;
     float bestAng = g_aim_fov;
     float bestDX = 0, bestDY = 0;
@@ -2230,9 +2221,11 @@ static void aim_tick() {
     phantom_safe_write(cam + 0x460ULL, &np, 4);
     phantom_safe_write(cam + 0x464ULL, &ny, 4);
 }
+static void* socket_loop(void*);
 static void* main_loop(void*) {
     pthread_setname_np(pthread_self(), "RenderThread");
     uint64_t last_fill_ms = 0;
+    bool socks_started = false;
     while (g_running) {
         uintptr_t base = ue_base();
         if (!base) {
@@ -2241,6 +2234,13 @@ static void* main_loop(void*) {
             ue_set_base(base);
             load_offsets();
         }
+        if (!socks_started) {
+            socks_started = true;
+            pthread_t ts;
+            pthread_create(&ts, nullptr, socket_loop, nullptr);
+        }
+        __sync_fetch_and_add(&g_shm->seq, 1);
+        __sync_synchronize();
         g_shm->attached   = 1;
         g_shm->agentPid   = getpid();
         g_shm->moduleBase = base;
@@ -2256,7 +2256,7 @@ static void* main_loop(void*) {
         } else {
             g_shm->cam = 0;
         }
-        uint64_t now_ms = (uint64_t) (clock() * 1000 / CLOCKS_PER_SEC);
+        uint64_t now_ms = monotonic_ms();
         if (cam && (now_ms - last_fill_ms >= 50)) {
             last_fill_ms = now_ms;
             int sw = g_shm->screenW > 0 ? g_shm->screenW : 1920;
@@ -2277,6 +2277,8 @@ static void* main_loop(void*) {
         }
         snprintf(g_shm->stage, sizeof(g_shm->stage), "%s",
                  pc ? (cam ? "ok" : "no-cam") : "no-pc");
+        __sync_synchronize();
+        __sync_fetch_and_add(&g_shm->seq, 1);
         pthread_mutex_lock(&g_state_mutex);
         int fd = g_state_client;
         if (fd >= 0) {
@@ -2407,9 +2409,8 @@ static void agent_ctor() {
     phantom_install_guard();
     stealth_hooks_install();
     load_offsets();
-    pthread_t t1, t2;
+    pthread_t t1;
     pthread_create(&t1, nullptr, main_loop, nullptr);
-    pthread_create(&t2, nullptr, socket_loop, nullptr);
 }
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
     return JNI_VERSION_1_6;
@@ -2675,14 +2676,11 @@ extern "C" void stealth_hooks_install() {
     }
     p = dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
     if (p) {
-        g_call_dl = (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*)) build_trampoline(p);
+        g_call_dl = (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
+                    build_trampoline(p);
         if (g_call_dl) install_branch(p, (void*) hook_dl);
     }
 }
 END_PHANTOM
 
-if [ -f "Bcore/build.gradle" ]; then
-    sed -i 's/3.2.2/3.2.0/g' Bcore/build.gradle
-fi
-
-echo "All 36 files created and patched"
+echo "PHANTOM scripts generated. Run: ./gradlew assembleRelease"
