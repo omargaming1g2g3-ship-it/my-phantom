@@ -64,6 +64,7 @@ jobs:
             sed -i 's/rootProject\.ext\.minSdk/rootProject.extra["minSdk"] as Int/' black-reflection/build.gradle.kts
           fi
           if [ -f compiler/build.gradle.kts ]; then
+            sed -i 's|implementation(project(":black-reflection"))|implementation(project(":black-reflection")) { attributes { attribute(org.gradle.api.artifacts.type.ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "android-classes-jar") } }|' compiler/build.gradle.kts
             printf '\nconfigurations.configureEach {\n    attributes.attribute(\n        com.android.build.api.attributes.BuildTypeAttr.ATTRIBUTE,\n        objects.named(com.android.build.api.attributes.BuildTypeAttr::class.java, "release")\n    )\n}\n' >> compiler/build.gradle.kts
           fi
 
