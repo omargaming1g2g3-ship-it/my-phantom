@@ -170,7 +170,7 @@ public class PhantomApp extends Application {
         super.attachBaseContext(base);
         try {
             top.niunaijun.blackbox.BlackBoxCore.get().doAttachBaseContext(base,
-                new top.niunaijun.blackbox.ClientConfiguration() {
+                new top.niunaijun.blackbox.app.configuration.ClientConfiguration() {
                     @Override public String getHostPackageName() { return base.getPackageName(); }
                 });
         } catch (Throwable ignored) {}
@@ -419,7 +419,9 @@ public class OverlayService extends Service {
         try { if (esp   != null) wm.removeView(esp);   } catch (Throwable ignored) {}
         try { if (radar != null) wm.removeView(radar); } catch (Throwable ignored) {}
         try { if (menu  != null) wm.removeView(menu);  } catch (Throwable ignored) {}
-        esp = radar = menu = null;
+        esp = null;
+        radar = null;
+        menu = null;
     }
     @Override public IBinder onBind(Intent i) { return null; }
 }
@@ -868,9 +870,9 @@ public class FovSliderView extends View {
     }
     public float getFov() { return value; }
     @Override protected void onMeasure(int w, int h) {
-        setMeasuredDimension(measure(w, 800), measure(h, 120));
+        setMeasuredDimension(resolveMeasureSpec(w, 800), resolveMeasureSpec(h, 120));
     }
-    private int measure(int spec, int def) {
+    private int resolveMeasureSpec(int spec, int def) {
         int mode = MeasureSpec.getMode(spec), size = MeasureSpec.getSize(spec);
         return mode == MeasureSpec.UNSPECIFIED ? def : size;
     }
