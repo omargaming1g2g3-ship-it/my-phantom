@@ -6,6 +6,14 @@ mkdir -p app/src/main/cpp
 mkdir -p app/src/main/res/values
 
 cat > settings.gradle << 'END_PHANTOM'
+pluginManagement {
+    repositories {
+        maven { url 'https://jitpack.io' }
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
 rootProject.name = "phantom"
 include ':app'
 include ':Bcore'
@@ -16,15 +24,16 @@ END_PHANTOM
 cat > build.gradle << 'END_PHANTOM'
 buildscript {
     ext {
-        compileSdk = 34
-        compileSdkVersion = 34
-        minSdk = 29
-        minSdkVersion = 29
-        targetSdk = 34
-        targetSdkVersion = 34
+        compileSdk = 35
+        compileSdkVersion = 35
+        minSdk = 21
+        minSdkVersion = 21
+        targetSdk = 28
+        targetSdkVersion = 28
         buildToolsVersion = "34.0.0"
         supportLibVersion = "28.0.0"
         androidxVersion = "1.6.1"
+        ndkVersion = "29.0.13846066"
     }
     repositories { google(); mavenCentral(); maven { url 'https://jitpack.io' } }
     dependencies { classpath 'com.android.tools.build:gradle:8.5.0' }
@@ -44,12 +53,12 @@ cat > app/build.gradle << 'END_PHANTOM'
 plugins { id 'com.android.application' }
 android {
     namespace 'com.phantom.loader'
-    compileSdkVersion 34
-    ndkVersion "26.1.10909125"
+    compileSdkVersion rootProject.ext.compileSdkVersion
+    ndkVersion rootProject.ext.ndkVersion
     defaultConfig {
         applicationId 'com.phantom.loader'
-        minSdkVersion 29
-        targetSdkVersion 34
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName '1.0'
         ndk { abiFilters 'arm64-v8a' }
@@ -2672,4 +2681,8 @@ extern "C" void stealth_hooks_install() {
 }
 END_PHANTOM
 
-echo "All 36 files created"
+if [ -f "Bcore/build.gradle" ]; then
+    sed -i 's/3.2.2/3.2.0/g' Bcore/build.gradle
+fi
+
+echo "All 36 files created and patched"
