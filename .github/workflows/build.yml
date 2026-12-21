@@ -64,7 +64,15 @@ jobs:
             sed -i 's/rootProject\.ext\.minSdk/rootProject.extra["minSdk"] as Int/' black-reflection/build.gradle.kts
           fi
           if [ -f compiler/build.gradle.kts ]; then
-            sed -i 's/implementation(project(":black-reflection"))/implementation(project(mapOf("path" to ":black-reflection", "configuration" to "releaseApiElements")))/' compiler/build.gradle.kts
+            cat >> compiler/build.gradle.kts <<'END_COMPILER'
+
+configurations.configureEach {
+    attributes.attribute(
+        com.android.build.api.attributes.BuildTypeAttr.ATTRIBUTE,
+        objects.named(com.android.build.api.attributes.BuildTypeAttr::class.java, "release")
+    )
+}
+END_COMPILER
           fi
 
       - name: Setup Gradle
