@@ -33,7 +33,7 @@ buildscript {
         buildToolsVersion = "34.0.0"
         supportLibVersion = "28.0.0"
         androidxVersion = "1.6.1"
-        ndkVersion = "26.1.10909125"
+        ndkVersion = "29.0.13846066"
     }
     repositories {
         google()
@@ -966,12 +966,19 @@ public final class EncryptedPrefs {
     public static void init(Context ctx) {
         sPrefs = ctx.getApplicationContext().getSharedPreferences(SP, Context.MODE_PRIVATE);
         String raw = sPrefs.getString(KEY_NAME, null);
-        if (raw == null) {
+        if (raw != null) {
+            try {
+                sKey = new SecretKeySpec(Base64.decode(raw, Base64.NO_WRAP), "AES");
+            } catch (Throwable t) {
+                sKey = null;
+            }
+        }
+        if (sKey == null) {
             byte[] key = new byte[16];
             new SecureRandom().nextBytes(key);
             sKey = new SecretKeySpec(key, "AES");
             sPrefs.edit().putString(KEY_NAME, Base64.encodeToString(key, Base64.NO_WRAP)).apply();
-        } else sKey = new SecretKeySpec(Base64.decode(raw, Base64.NO_WRAP), "AES");
+        }
     }
     public static void setTargetPackage(String pkg) { sTargetPkg = pkg == null ? "default" : pkg; }
     public static void putBool(String key, boolean v) {
@@ -1352,6 +1359,7 @@ public final class SandboxLauncher {
                 new Class[]{String.class, int.class}, new Object[]{pkg, 0}, false);
             Object ret = invokeAny(core, "launchApk",
                 new Class[]{String.class, int.class}, new Object[]{pkg, 0});
+            if (ret == null) return false;
             if (ret instanceof Boolean && !((Boolean) ret)) return false;
             if (ret instanceof Integer && ((Integer) ret) < 0) return false;
             return true;
@@ -2807,5 +2815,31 @@ for f in Bcore/build.gradle Bcore/build.gradle.kts black-reflection/build.gradle
         sed -i 's/FreeReflection:3\.2\.2/FreeReflection:3.2.0/g' "$f" || true
     fi
 done
+
+if [ -f "black-reflection/build.gradle.kts" ]; then
+    sed -i 's/id("java-library")/id("com.android.library")/' black-reflection/build.gradle.kts
+    cat >> black-reflection/build.gradle.kts << 'END_BLACK_REFLECTION'
+android {
+    namespace = "top.niunaijun.blackreflection"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        minSdk = rootProject.ext.minSdk
+    }
+}
+END_BLACK_REFLECTION
+fi
+
+if [ -f "black-reflection/build.gradle" ]; then
+    sed -i "s/apply plugin: 'java-library'/apply plugin: 'com.android.library'/g" black-reflection/build.gradle
+    cat >> black-reflection/build.gradle << 'END_BLACK_REFLECTION'
+android {
+    namespace 'top.niunaijun.blackreflection'
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        minSdkVersion rootProject.ext.minSdk
+    }
+}
+END_BLACK_REFLECTION
+fi
 
 echo "All 36 files created and patched"
