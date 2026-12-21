@@ -10,24 +10,21 @@ jobs:
       - name: Unzip all modules
         run: |
           for zip in Bcore.zip black-reflection.zip compiler.zip; do
-            if [ -f "$zip" ]; then
-              unzip -o "$zip"
-            fi
+            if [ -f "$zip" ]; then unzip -o "$zip"; fi
           done
       - name: Create project files
         run: bash create_files.sh
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-34 build-tools;34.0.0 cmake;3.22.1
+          packages: platform-tools
       - name: Setup NDK
         run: |
-          echo "y" | sdkmanager "ndk;26.1.10909125"
           echo "y" | sdkmanager "ndk;29.0.13846066"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.13846066" >> $GITHUB_ENV
       - run: echo "sdk.dir=$ANDROID_HOME" > local.properties
       - name: Build
         run: |
