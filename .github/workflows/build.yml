@@ -1,37 +1,94 @@
-name: Build APK
+name: Build Phantom APK
+
 on:
-  push: { branches: [ main, master ] }
+  push:
+    branches: [ main, master ]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Unzip all modules
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract Bcore / black-reflection / compiler
         run: |
-          for zip in Bcore.zip black-reflection.zip compiler.zip; do
-            if [ -f "$zip" ]; then unzip -o "$zip"; fi
+          for name in Bcore black-reflection compiler; do
+            if [ -f "${name}.zip" ]; then
+              echo ">>> extracting ${name}.zip"
+              mkdir -p "${name}"
+              unzip -q -o "${name}.zip" -d "${name}"
+              # if zip nested a single folder, flatten it
+              if [ ! -f "${name}/build.gradle" ] && [ ! -f "${name}/build.gradle.kts" ]; then
+                FIRST=$(ls -d "${name}"/*/ 2>/dev/null | head -1)
+                if [ -n "$FIRST" ] && [ -f "${FIRST}build.gradle" ]; then
+                  echo ">>> flattening ${FIRST}"
+                  mv "${FIRST}"* "${name}/"
+                  rmdir "${FIRST}" 2>/dev/null || true
+                fi
+              fi
+            fi
           done
-      - name: Create project files
-        run: bash create_files.sh
-      - uses: actions/setup-java@v4
+          echo "=== repo tree ==="
+          ls -la
+          for name in Bcore black-reflection compiler; do
+            echo "=== ${name} ==="
+            ls -la "${name}" 2>/dev/null || echo "(missing)"
+          done
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - name: Setup NDK
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK 29.0.13846066
         run: |
-          echo "y" | sdkmanager "ndk;29.0.13846066"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.13846066" >> $GITHUB_ENV
-      - run: echo "sdk.dir=$ANDROID_HOME" > local.properties
-      - name: Build
+          sdkmanager "ndk;29.0.13846066"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/29.0.13846066" >> $GITHUB_ENV
+
+      - name: Install CMake 3.22.1
+        run: sdkmanager "cmake;3.22.1"
+
+      - name: Run create_files.sh
         run: |
-          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
-          unzip -q gradle-8.7-bin.zip
-          ./gradle-8.7/bin/gradle assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
+          chmod +x create_files.sh
+          ./create_files.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          name: Phantom-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          gradle-version: '8.7'
+
+      - name: Generate Gradle wrapper
+        run: |
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.7
+          fi
+          chmod +x gradlew
+
+      - name: Build release APK
+        run: ./gradlew assembleRelease --stacktrace --no-daemon
+
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phantom-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            **/build/reports/**
+            **/*.log
