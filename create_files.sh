@@ -26,11 +26,11 @@ buildscript {
         supportLibVersion = "28.0.0"
         androidxVersion = "1.6.1"
     }
-    repositories { google(); mavenCentral() }
+    repositories { google(); mavenCentral(); maven { url 'https://jitpack.io' } }
     dependencies { classpath 'com.android.tools.build:gradle:8.5.0' }
 }
 allprojects {
-    repositories { google(); mavenCentral() }
+    repositories { google(); mavenCentral(); maven { url 'https://jitpack.io' } }
 }
 END_PHANTOM
 
