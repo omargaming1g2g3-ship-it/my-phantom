@@ -2683,4 +2683,53 @@ extern "C" void stealth_hooks_install() {
 }
 END_PHANTOM
 
+cat > black-reflection/build.gradle.kts << 'END_PHANTOM'
+plugins {
+    id("com.android.library")
+}
+
+android {
+    namespace = "top.niunaijun.blackreflection"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        minSdk = rootProject.ext.minSdk
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+END_PHANTOM
+
+cat > compiler/build.gradle.kts << 'END_PHANTOM'
+plugins {
+    id("com.android.library")
+}
+
+android {
+    namespace = "top.niunaijun.blackreflection.compiler"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        minSdk = rootProject.ext.minSdk
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation(project(":black-reflection"))
+    compileOnly("com.google.auto.service:auto-service:1.1.1")
+    implementation("com.squareup:javapoet:1.13.0")
+    annotationProcessor("com.google.auto.service:auto-service:1.1.1")
+}
+END_PHANTOM
+
+sed -i 's/JavaVersion\.VERSION_21/JavaVersion.VERSION_17/g' Bcore/build.gradle
+
 echo "PHANTOM scripts generated. Run: ./gradlew assembleRelease"
