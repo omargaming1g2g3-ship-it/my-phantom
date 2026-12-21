@@ -68,6 +68,58 @@ jobs:
             printf '\nconfigurations.configureEach {\n    attributes.attribute(\n        com.android.build.api.attributes.BuildTypeAttr.ATTRIBUTE,\n        objects.named(com.android.build.api.attributes.BuildTypeAttr::class.java, "release")\n    )\n}\n' >> compiler/build.gradle.kts
           fi
 
+          sed -i 's/esp = radar = menu = null;/esp = null; radar = null; menu = null;/' app/src/main/java/com/phantom/loader/OverlayService.java
+          sed -i 's/setMeasuredDimension(measure(w, 800), measure(h, 120));/setMeasuredDimension(resolveMeasure(w, 800), resolveMeasure(h, 120));/' app/src/main/java/com/phantom/loader/FovSliderView.java
+          sed -i 's/private int measure(int spec, int def) {/private int resolveMeasure(int spec, int def) {/' app/src/main/java/com/phantom/loader/FovSliderView.java
+
+          python3 - <<'PY'
+from pathlib import Path
+import re
+
+p = Path("app/src/main/java/com/phantom/loader/PhantomApp.java")
+s = p.read_text()
+pattern = re.compile(
+    r"        try \{\n"
+    r"            top\.niunaijun\.blackbox\.BlackBoxCore\.get\(\)\.doAttachBaseContext\(base,\n"
+    r"                new top\.niunaijun\.blackbox\.ClientConfiguration\(\) \{\n"
+    r"                    @Override public String getHostPackageName\(\) \{ return base\.getPackageName\(\); \}\n"
+    r"                \}\);\n"
+    r"        \} catch \(Throwable ignored\) \{\}\n"
+)
+replacement = '''        try {
+            Object core = top.niunaijun.blackbox.BlackBoxCore.get();
+            java.lang.reflect.Method method = null;
+            for (java.lang.reflect.Method candidate : core.getClass().getMethods()) {
+                if (candidate.getName().equals("doAttachBaseContext")
+                        && candidate.getParameterCount() == 2
+                        && candidate.getParameterTypes()[0].isAssignableFrom(Context.class)) {
+                    method = candidate;
+                }
+            }
+            if (method != null) {
+                Class<?> cfgType = method.getParameterTypes()[1];
+                Object cfg = java.lang.reflect.Proxy.newProxyInstance(
+                    cfgType.getClassLoader(), new Class<?>[]{cfgType},
+                    (proxy, fn, args) -> {
+                        if (fn.getName().equals("getHostPackageName")) return base.getPackageName();
+                        Class<?> rt = fn.getReturnType();
+                        if (rt == boolean.class) return false;
+                        if (rt == int.class) return 0;
+                        if (rt == long.class) return 0L;
+                        if (rt == float.class) return 0f;
+                        if (rt == double.class) return 0d;
+                        if (rt == void.class) return null;
+                        return null;
+                    });
+                method.invoke(core, base, cfg);
+            }
+        } catch (Throwable ignored) {}
+'''
+if not pattern.search(s):
+    raise SystemExit("ClientConfiguration attachment block not found")
+p.write_text(pattern.sub(replacement, s, count=1))
+PY
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
