@@ -76,7 +76,10 @@ public class EspCanvas extends View {
         if (LiveState.getBool("esp_name", true))
             c.drawText(p.name + " " + (int) p.distanceMeters + "m", p.headX - w / 2, p.headY - 8, text);
         if (LiveState.getBool("esp_health", true)) {
-            float hbH = h * (p.health / 100f);
+            float pct = p.health / 100f;
+            if (pct < 0f) pct = 0f;
+            if (pct > 1f) pct = 1f;
+            float hbH = h * pct;
             c.drawRect(p.headX - w / 2 - 12, p.footY, p.headX - w / 2 - 6, p.footY - hbH, health);
         }
         if (LiveState.getBool("esp_lines", false))
