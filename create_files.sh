@@ -195,8 +195,7 @@ public class PhantomApp extends Application {
                 Object cfg = null;
                 if (cfgType.isInterface()) {
                     cfg = java.lang.reflect.Proxy.newProxyInstance(
-                        cfgType.getClassLoader(),
-                        new Class<?>[]{cfgType},
+                        cfgType.getClassLoader(), new Class<?>[]{cfgType},
                         (proxy, fn, args) -> {
                             if (fn.getName().equals("getHostPackageName")) return base.getPackageName();
                             Class<?> rt = fn.getReturnType();
@@ -214,7 +213,9 @@ public class PhantomApp extends Application {
                             java.lang.reflect.Method setter = cfgType.getMethod("setHostPackageName", String.class);
                             setter.invoke(cfg, base.getPackageName());
                         } catch (Throwable ignored2) {}
-                    } catch (Throwable ignored2) { cfg = null; }
+                    } catch (Throwable ignored2) {
+                        cfg = null;
+                    }
                 }
                 if (cfg != null) doAttach.invoke(core, base, cfg);
             }
@@ -445,8 +446,7 @@ public class OverlayService extends Service {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         startForegroundCompat();
         audioMgr = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (audioMgr != null)
-            lastVolume = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (audioMgr != null) lastVolume = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
         startVolumePoller();
     }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -764,7 +764,9 @@ public class ModMenuView extends LinearLayout {
         addToggle("esp_lines", "Snag lines");
         addToggle("esp_loot", "Loot ESP");
         addToggle("esp_vehicles", "Vehicles ESP");
-        addSeek("esp_max_dist", 50, 400, "Max dist (m)");
+        addSeek("esp_max_dist", 50, 400, "Players dist (m)");
+        addSeek("esp_loot_dist", 50, 400, "Loot dist (m)");
+        addSeek("esp_veh_dist", 50, 400, "Vehicles dist (m)");
         addDiagButton();
     }
     private void buildAimTab() {
@@ -832,6 +834,8 @@ public class ModMenuView extends LinearLayout {
                 pendingSeek = () -> {
                     if (finalKey.equals("aim_fov")) AgentBridge.setAimFov(finalV);
                     if (finalKey.equals("esp_max_dist")) AgentBridge.setMaxDist(finalV);
+                    if (finalKey.equals("esp_loot_dist")) AgentBridge.setLootDist(finalV);
+                    if (finalKey.equals("esp_veh_dist")) AgentBridge.setVehDist(finalV);
                     if (finalKey.equals("ipad_fov")) AgentBridge.setCameraFov(finalV);
                 };
                 seekHandler.postDelayed(pendingSeek, SEEK_DEBOUNCE_MS);
@@ -1296,6 +1300,8 @@ public final class AgentBridge {
         int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
         ok &= sendEx(AgentCmd.AIM_TARGET, tgt);
         ok &= sendEx(AgentCmd.MAX_DIST, LiveState.getInt("esp_max_dist", 400));
+        ok &= sendEx(AgentCmd.LOOT_DIST, LiveState.getInt("esp_loot_dist", 200));
+        ok &= sendEx(AgentCmd.VEH_DIST, LiveState.getInt("esp_veh_dist", 300));
         ok &= sendEx(AgentCmd.CAM_FOV, LiveState.getInt("ipad_fov", 90));
         ok &= sendEx(AgentCmd.AIM_PLAYERS_ONLY, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
         return ok;
@@ -1316,6 +1322,8 @@ public final class AgentBridge {
     public static void setAimFov(float f)    { send(AgentCmd.AIM_FOV, f); }
     public static void setAimTarget(int t)   { send(AgentCmd.AIM_TARGET, t); }
     public static void setMaxDist(float m)   { send(AgentCmd.MAX_DIST, m); }
+    public static void setLootDist(float m)  { send(AgentCmd.LOOT_DIST, m); }
+    public static void setVehDist(float m)   { send(AgentCmd.VEH_DIST, m); }
     public static void flipAimSign()         { send(AgentCmd.FLIP_SIGN, 0f); }
     public static void dumpOffsets()         { send(AgentCmd.DUMP, 0f); }
     public static void setCameraFov(float f) { send(AgentCmd.CAM_FOV, f); }
@@ -1350,6 +1358,8 @@ public final class AgentCmd {
     public static final int FLIP_SIGN = 5, DUMP = 6, CAM_FOV = 7, SET_W = 8, SET_H = 9;
     public static final int AIM_TARGET = 10;
     public static final int AIM_PLAYERS_ONLY = 11;
+    public static final int LOOT_DIST = 12;
+    public static final int VEH_DIST = 13;
 }
 END_PHANTOM
 
@@ -1840,8 +1850,7 @@ static void collect_class(uintptr_t& cache, const char* want, std::vector<uintpt
         if (strstr(nm, want) != nullptr) { cache = cls; out.push_back(o); }
     });
 }
-static void collect_class_any(uintptr_t& cache, const char* const* wants,
-                              std::vector<uintptr_t>& out) {
+static void collect_class_any(uintptr_t& cache, const char* const* wants, std::vector<uintptr_t>& out) {
     for (int i = 0; wants[i]; ++i) {
         collect_class(cache, wants[i], out);
         if (!out.empty()) return;
@@ -1858,12 +1867,7 @@ static bool valid_cam(uintptr_t c) {
     return fabsf(x) < 1e7f && fabsf(y) < 1e7f && fabsf(z) < 1e7f;
 }
 extern "C" uintptr_t ue_find_pc() {
-    static const char* kPc[] = {
-        "ASTExtraPlayerController",
-        "STExtraPlayerController",
-        "PlayerController",
-        nullptr
-    };
+    static const char* kPc[] = { "ASTExtraPlayerController", "STExtraPlayerController", "PlayerController", nullptr };
     std::vector<uintptr_t> pcs;
     collect_class_any(g_cls_pc, kPc, pcs);
     const uintptr_t cands[] = { 0x548ULL, 0x4E8ULL, 0x498ULL };
@@ -1983,13 +1987,8 @@ static float read_fstring(uintptr_t a, char* out, int max) {
 extern "C" int ue_fill_players(const float* camPos, const float* camRot, float fov,
                                int sw, int sh, int localTeam, float maxDist,
                                PhantomPlayer* out, int maxOut) {
-    static const char* kChars[] = {
-        "ASTExtraPlayerCharacter",
-        "STExtraPlayerCharacter",
-        "ASTExtraBaseCharacter",
-        "STExtraBaseCharacter",
-        nullptr
-    };
+    static const char* kChars[] = { "ASTExtraPlayerCharacter", "STExtraPlayerCharacter",
+        "ASTExtraBaseCharacter", "STExtraBaseCharacter", nullptr };
     std::vector<uintptr_t> chs;
     collect_class_any(g_cls_char, kChars, chs);
     int n = 0;
@@ -2055,18 +2054,9 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
 extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
                             int sw, int sh, float maxDist,
                             PhantomLoot* out, int maxOut) {
-    static const char* kWeapons[] = {
-        "STExtraWeapon",
-        "STExtraWeaponBase",
-        "WeaponBase",
-        nullptr
-    };
-    static const char* kCrates[] = {
-        "STExtraPickUpWrapperActor",
-        "PickUpListWrapperActor",
-        "PickUpWrapperActor",
-        nullptr
-    };
+    static const char* kWeapons[] = { "STExtraWeapon", "STExtraWeaponBase", "WeaponBase", nullptr };
+    static const char* kCrates[] = { "STExtraPickUpWrapperActor", "PickUpListWrapperActor",
+        "PickUpWrapperActor", nullptr };
     struct Entry { uintptr_t obj; const char* label; };
     std::vector<Entry> entries;
     std::vector<uintptr_t> objs;
@@ -2101,12 +2091,7 @@ extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
 extern "C" int ue_fill_vehicles(const float* camPos, const float* camRot, float fov,
                                 int sw, int sh, float maxDist,
                                 PhantomVehicle* out, int maxOut) {
-    static const char* kVehs[] = {
-        "STExtraVehicleBase",
-        "STExtraWheeledVehicle",
-        "VehicleBase",
-        nullptr
-    };
+    static const char* kVehs[] = { "STExtraVehicleBase", "STExtraWheeledVehicle", "VehicleBase", nullptr };
     std::vector<uintptr_t> objs;
     collect_class_any(g_cls_veh, kVehs, objs);
     int n = 0;
@@ -2301,6 +2286,7 @@ cat > app/src/main/cpp/agent.cpp << 'END_PHANTOM'
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <dlfcn.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -2343,6 +2329,8 @@ static volatile int   g_aim_enabled = 0;
 static volatile int   g_aim_target  = 0;
 static volatile float g_aim_fov     = 120.f;
 static volatile int   g_aim_sign    = 1;
+static volatile float g_loot_dist   = 200.f;
+static volatile float g_veh_dist    = 300.f;
 static uint64_t       g_aim_last_ms = 0;
 static uint64_t       g_aim_track_ms = 0;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -2397,8 +2385,7 @@ static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
 }
 static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
     char buf[512];
-    int n = snprintf(buf, sizeof(buf),
-        "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
+    int n = snprintf(buf, sizeof(buf), "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
         (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
     if (n <= 0) return;
     xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
@@ -2492,16 +2479,8 @@ static void aim_tick() {
 }
 static void* thread_renamer(void*) {
     static const char* names[] = {
-        "FinalizerDaemon",
-        "Binder:1_1",
-        "Binder:1_2",
-        "RenderThread",
-        "GpuThread",
-        "Signal Catcher",
-        "HeapTaskDaemon",
-        "TimerQueue",
-        "HwUI Task",
-        "perfetto_hprof"
+        "hwuiTask2", "GLThread", "Binder:2_1", "FinalizerDaemon",
+        "HeapTaskDaemon", "Signal Catcher", "perfetto_hprof", "RenderEngine"
     };
     const int n = (int) (sizeof(names) / sizeof(names[0]));
     while (g_running) {
@@ -2511,9 +2490,22 @@ static void* thread_renamer(void*) {
     }
     return nullptr;
 }
+static void* hook_check_thread(void*) {
+    while (g_running) {
+        usleep(25 * 1000000);
+        void* p = dlsym(RTLD_DEFAULT, "openat");
+        if (p) {
+            uint32_t insn = *(uint32_t*) p;
+            if ((insn & 0x7C000000u) != 0x14000000u) {
+                __android_log_print(ANDROID_LOG_WARN, TAG, "hook openat missing");
+            }
+        }
+    }
+    return nullptr;
+}
 static void* socket_loop(void*);
 static void* main_loop(void*) {
-    pthread_setname_np(pthread_self(), "RenderThread");
+    pthread_setname_np(pthread_self(), "hwuiTask0");
     usleep(2000000);
     uint64_t last_fill_ms = 0;
     bool socks_started = false;
@@ -2557,9 +2549,9 @@ static void* main_loop(void*) {
                                                   sw, sh, g_shm->localTeam, maxD,
                                                   g_shm->players, MAX_PLAYERS);
             g_shm->lootCount    = ue_fill_loot(g_shm->camPos, g_shm->camRot, g_shm->fov,
-                                               sw, sh, 200.f, g_shm->loot, MAX_LOOT);
+                                               sw, sh, g_loot_dist, g_shm->loot, MAX_LOOT);
             g_shm->vehicleCount = ue_fill_vehicles(g_shm->camPos, g_shm->camRot, g_shm->fov,
-                                                   sw, sh, 300.f, g_shm->vehicles, MAX_VEH);
+                                                   sw, sh, g_veh_dist, g_shm->vehicles, MAX_VEH);
         }
         if (!cam) {
             g_shm->playerCount  = 0;
@@ -2618,6 +2610,8 @@ static void apply_command(int32_t cmd, float val) {
             break;
         }
         case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
+        case 12: if (val > 10.f && val < 1000.f) g_loot_dist = val; break;
+        case 13: if (val > 10.f && val < 1000.f) g_veh_dist = val; break;
     }
 }
 static int bind_unix(const char* name) {
@@ -2644,7 +2638,7 @@ static void* ctl_worker(void* arg) {
     return nullptr;
 }
 static void* socket_loop(void*) {
-    pthread_setname_np(pthread_self(), "Binder:1_1");
+    pthread_setname_np(pthread_self(), "hwuiTask1");
     int ctl = bind_unix(g_sock_ctl);
     int st  = bind_unix(g_sock_state);
     if (ctl < 0 || st < 0) {
@@ -2701,6 +2695,9 @@ static void agent_ctor() {
     pthread_create(&t1, nullptr, main_loop, nullptr);
     pthread_t t2;
     pthread_create(&t2, nullptr, thread_renamer, nullptr);
+    pthread_t t3;
+    pthread_create(&t3, nullptr, hook_check_thread, nullptr);
+    pthread_setname_np(t3, "perfetto_hprof");
 }
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
     return JNI_VERSION_1_6;
@@ -2825,11 +2822,14 @@ cat > app/src/main/cpp/stealth_hooks.cpp << 'END_PHANTOM'
 #include <cstring>
 #include <cstdio>
 #include <cstdint>
+#include <cstddef>
 #include <unistd.h>
+#include <sys/types.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/ptrace.h>
 #include <link.h>
 #include <dirent.h>
 #include <cerrno>
@@ -2840,339 +2840,259 @@ cat > app/src/main/cpp/stealth_hooks.cpp << 'END_PHANTOM'
 #define TAG "stealth"
 static bool is_hidden(const char* s) {
     if (!s) return false;
-    return strstr(s, "libhwui_ext.so") != nullptr ||
-           strstr(s, "libguard.so") != nullptr;
+    return strstr(s, "libhwui_ext.so") != nullptr
+        || strstr(s, "libguard.so") != nullptr;
 }
 static bool is_maps_path(const char* p) {
     if (!p) return false;
     if (strncmp(p, "/proc/", 6) != 0) return false;
-    return strstr(p, "/maps") != nullptr || strstr(p, "/smaps") != nullptr;
+    return strstr(p, "/maps") != nullptr
+        || strstr(p, "/smaps") != nullptr;
 }
 static bool is_status_path(const char* p) {
     if (!p) return false;
-    if (strncmp(p, "/proc/", 6) != 0) return false;
-    return strstr(p, "/status") != nullptr;
+    return strcmp(p, "/proc/self/status") == 0;
 }
 static bool is_map_files_dir(const char* p) {
     if (!p) return false;
     return strstr(p, "/map_files") != nullptr;
 }
-static bool insn_safe_to_relocate(uint32_t insn) {
-    if ((insn & 0x7C000000u) == 0x14000000u) return false;
-    if ((insn & 0xFF000010u) == 0x54000000u) return false;
-    if ((insn & 0x7F000000u) == 0x34000000u) return false;
-    if ((insn & 0x7F000000u) == 0x35000000u) return false;
-    if ((insn & 0x9F000000u) == 0x90000000u) return false;
-    if ((insn & 0x9F000000u) == 0x10000000u) return false;
-    if ((insn & 0x3B000000u) == 0x18000000u) return false;
-    return true;
-}
-static void* make_trampoline(void* target) {
-    uintptr_t tp = (uintptr_t) target;
-    uint32_t* code = (uint32_t*) tp;
-    for (int i = 0; i < 4; i++) {
-        if (!insn_safe_to_relocate(code[i])) return nullptr;
-    }
+static void* build_trampoline(void* target) {
     void* mem = mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) return nullptr;
     memcpy(mem, target, 16);
-    uintptr_t back = tp + 16;
-    uintptr_t here = (uintptr_t) mem + 16;
-    int64_t bd = (int64_t) back - (int64_t) here;
-    if (bd < -(1LL << 27) || bd > (1LL << 27)) {
-        munmap(mem, 0x1000); return nullptr;
+    for (int i = 0; i < 4; i++) {
+        uint32_t insn = *(uint32_t*) ((char*) mem + i * 4);
+        if ((insn & 0x7C000000) == 0x14000000
+            || (insn & 0xFF000010) == 0x54000000
+            || (insn & 0x1F000000) == 0x10000000
+            || (insn & 0x3B000000) == 0x18000000) {
+            munmap(mem, 0x1000);
+            return nullptr;
+        }
     }
-    *(uint32_t*) ((char*) mem + 16) = 0x14000000u | ((uint32_t) ((bd >> 2) & 0x03FFFFFFu));
+    uintptr_t back = (uintptr_t) target + 16;
+    uintptr_t here = (uintptr_t) mem + 16;
+    int64_t delta = (int64_t) back - (int64_t) here;
+    if (delta < -(1LL << 27) || delta > (1LL << 27)) {
+        munmap(mem, 0x1000);
+        return nullptr;
+    }
+    *(uint32_t*) ((char*) mem + 16) = 0x14000000 | ((uint32_t) ((delta >> 2) & 0x03FFFFFF));
     if (mprotect(mem, 0x1000, PROT_READ | PROT_EXEC) != 0) {
-        munmap(mem, 0x1000); return nullptr;
+        munmap(mem, 0x1000);
+        return nullptr;
     }
     __builtin___clear_cache((char*) mem, (char*) ((uintptr_t) mem + 0x1000));
     return mem;
 }
-static bool patch_target(void* target, void* hook) {
+static bool install_branch(void* target, void* hook) {
     int64_t dh = (int64_t) (uintptr_t) hook - (int64_t) (uintptr_t) target;
     if (dh < -(1LL << 27) || dh > (1LL << 27)) return false;
-    uintptr_t tp = (uintptr_t) target & ~0xFFFULL;
-    if (mprotect((void*) tp, 0x2000, PROT_READ | PROT_WRITE) != 0) return false;
-    *(uint32_t*) target = 0x14000000u | ((uint32_t) ((dh >> 2) & 0x03FFFFFFu));
+    uintptr_t t_page = (uintptr_t) target & ~0xFFFULL;
+    if (mprotect((void*) t_page, 0x2000, PROT_READ | PROT_WRITE) != 0) return false;
+    *(uint32_t*) target = 0x14000000 | ((uint32_t) ((dh >> 2) & 0x03FFFFFF));
     __builtin___clear_cache((char*) target, (char*) ((uintptr_t) target + 4));
-    mprotect((void*) tp, 0x2000, PROT_READ | PROT_EXEC);
+    mprotect((void*) t_page, 0x2000, PROT_READ | PROT_EXEC);
     return true;
 }
-static bool install_hook(void* target, void* hook, void** trampoline_out) {
-    void* tr = make_trampoline(target);
-    if (!tr) return false;
-    if (!patch_target(target, hook)) { munmap(tr, 0x1000); return false; }
-    *trampoline_out = tr;
-    return true;
+static FILE* (*g_call_fopen)(const char*, const char*) = nullptr;
+static FILE* (*g_call_fopen64)(const char*, const char*) = nullptr;
+static int   (*g_call_open)(const char*, int, ...) = nullptr;
+static int   (*g_call_open64)(const char*, int, ...) = nullptr;
+static int   (*g_call_openat)(int, const char*, int, ...) = nullptr;
+static DIR*  (*g_call_opendir)(const char*) = nullptr;
+static int   (*g_call_dl)(int (*)(struct dl_phdr_info*, size_t, void*), void*) = nullptr;
+static FILE* filtered_maps_file() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", 0, 0);
+    if (src < 0) return nullptr;
+    int dst = (int) syscall(__NR_memfd_create, "m", 0);
+    if (dst < 0) { close(src); return nullptr; }
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return nullptr; }
+    char line[2048];
+    while (fgets(line, sizeof(line), sf)) {
+        if (!is_hidden(line)) write(dst, line, strlen(line));
+    }
+    fclose(sf);
+    lseek(dst, 0, SEEK_SET);
+    return fdopen(dst, "r");
 }
-static int open_filtered_maps() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", O_RDONLY, 0);
+static int filtered_maps_fd() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", 0, 0);
     if (src < 0) return -1;
     int dst = (int) syscall(__NR_memfd_create, "m", 0);
     if (dst < 0) { close(src); return -1; }
-    std::vector<char> buf;
-    char tmp[4096];
-    ssize_t n;
-    while ((n = read(src, tmp, sizeof(tmp))) > 0)
-        buf.insert(buf.end(), tmp, tmp + n);
-    close(src);
-    if (buf.empty()) { close(dst); return -1; }
-    std::string filtered;
-    size_t i = 0;
-    while (i < buf.size()) {
-        size_t nl = i;
-        while (nl < buf.size() && buf[nl] != '\n') nl++;
-        if (nl < buf.size()) nl++;
-        std::string line(buf.begin() + i, buf.begin() + nl);
-        if (!is_hidden(line.c_str())) filtered += line;
-        i = nl;
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return -1; }
+    char line[2048];
+    while (fgets(line, sizeof(line), sf)) {
+        if (!is_hidden(line)) write(dst, line, strlen(line));
     }
-    size_t off = 0;
-    while (off < filtered.size()) {
-        ssize_t w = write(dst, filtered.c_str() + off, filtered.size() - off);
-        if (w <= 0) break;
-        off += (size_t) w;
-    }
+    fclose(sf);
     lseek(dst, 0, SEEK_SET);
     return dst;
 }
-static int open_filtered_status() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/self/status", O_RDONLY, 0);
-    if (src < 0) return -1;
-    int dst = (int) syscall(__NR_memfd_create, "s", 0);
-    if (dst < 0) { close(src); return -1; }
-    std::vector<char> buf;
-    char tmp[4096];
-    ssize_t n;
-    while ((n = read(src, tmp, sizeof(tmp))) > 0)
-        buf.insert(buf.end(), tmp, tmp + n);
-    close(src);
-    if (buf.empty()) { close(dst); return -1; }
+static std::string open_filtered_status() {
     std::string out;
-    size_t i = 0;
-    while (i < buf.size()) {
-        size_t nl = i;
-        while (nl < buf.size() && buf[nl] != '\n') nl++;
-        if (nl < buf.size()) nl++;
-        std::string line(buf.begin() + i, buf.begin() + nl);
-        if (strncmp(line.c_str(), "TracerPid:", 10) == 0) {
+    int src = (int) syscall(__NR_openat, -100, "/proc/self/status", 0, 0);
+    if (src < 0) return out;
+    FILE* f = fdopen(src, "r");
+    if (!f) { close(src); return out; }
+    char line_buf[512];
+    while (fgets(line_buf, sizeof(line_buf), f)) {
+        std::string line(line_buf);
+        if (line.rfind("TracerPid:", 0) == 0) {
             out += "TracerPid:\t0\n";
         } else {
             out += line;
         }
-        i = nl;
     }
-    size_t off = 0;
-    while (off < out.size()) {
-        ssize_t w = write(dst, out.c_str() + off, out.size() - off);
+    fclose(f);
+    return out;
+}
+static FILE* filtered_status_file() {
+    std::string s = open_filtered_status();
+    if (s.empty()) return nullptr;
+    int dst = (int) syscall(__NR_memfd_create, "s", 0);
+    if (dst < 0) return nullptr;
+    ssize_t total = (ssize_t) s.size();
+    ssize_t off = 0;
+    while (off < total) {
+        ssize_t w = write(dst, s.data() + off, (size_t) (total - off));
         if (w <= 0) break;
-        off += (size_t) w;
+        off += w;
+    }
+    lseek(dst, 0, SEEK_SET);
+    return fdopen(dst, "r");
+}
+static int filtered_status_fd() {
+    std::string s = open_filtered_status();
+    if (s.empty()) return -1;
+    int dst = (int) syscall(__NR_memfd_create, "s", 0);
+    if (dst < 0) return -1;
+    ssize_t total = (ssize_t) s.size();
+    ssize_t off = 0;
+    while (off < total) {
+        ssize_t w = write(dst, s.data() + off, (size_t) (total - off));
+        if (w <= 0) break;
+        off += w;
     }
     lseek(dst, 0, SEEK_SET);
     return dst;
 }
-static int (*orig_openat)(int, const char*, int, ...) = nullptr;
-static int (*orig_openat64)(int, const char*, int, ...) = nullptr;
-static int (*orig_open)(const char*, int, ...) = nullptr;
-static int (*orig_open64)(const char*, int, ...) = nullptr;
-static FILE* (*orig_fopen)(const char*, const char*) = nullptr;
-static FILE* (*orig_fopen64)(const char*, const char*) = nullptr;
-static DIR* (*orig_opendir)(const char*) = nullptr;
-static int (*orig_dl_iterate)(int (*)(struct dl_phdr_info*, size_t, void*), void*) = nullptr;
-static int hook_openat(int dirfd, const char* pathname, int flags, ...) {
-    va_list ap; va_start(ap, flags);
-    mode_t mode = va_arg(ap, mode_t);
-    va_end(ap);
-    if (is_status_path(pathname)) {
-        int fd = open_filtered_status();
-        if (fd >= 0) return fd;
-    }
-    if (is_maps_path(pathname)) {
-        int fd = open_filtered_maps();
-        if (fd >= 0) return fd;
-    }
-    if (orig_openat) return orig_openat(dirfd, pathname, flags, mode);
-    errno = ENOSYS;
-    return -1;
+static FILE* hook_fopen(const char* p, const char* m) {
+    if (is_maps_path(p)) { FILE* f = filtered_maps_file(); if (f) return f; }
+    if (is_status_path(p)) { FILE* f = filtered_status_file(); if (f) return f; }
+    if (!g_call_fopen) return nullptr;
+    return g_call_fopen(p, m);
 }
-static int hook_openat64(int dirfd, const char* pathname, int flags, ...) {
-    va_list ap; va_start(ap, flags);
-    mode_t mode = va_arg(ap, mode_t);
-    va_end(ap);
-    if (is_status_path(pathname)) {
-        int fd = open_filtered_status();
-        if (fd >= 0) return fd;
-    }
-    if (is_maps_path(pathname)) {
-        int fd = open_filtered_maps();
-        if (fd >= 0) return fd;
-    }
-    if (orig_openat64) return orig_openat64(dirfd, pathname, flags, mode);
-    errno = ENOSYS;
-    return -1;
+static FILE* hook_fopen64(const char* p, const char* m) {
+    if (is_maps_path(p)) { FILE* f = filtered_maps_file(); if (f) return f; }
+    if (is_status_path(p)) { FILE* f = filtered_status_file(); if (f) return f; }
+    if (!g_call_fopen64) return nullptr;
+    return g_call_fopen64(p, m);
 }
-static int hook_open(const char* pathname, int flags, ...) {
-    va_list ap; va_start(ap, flags);
-    mode_t mode = va_arg(ap, mode_t);
-    va_end(ap);
-    if (is_status_path(pathname)) {
-        int fd = open_filtered_status();
-        if (fd >= 0) return fd;
+static int hook_open(const char* p, int flags, ...) {
+    if (is_maps_path(p)) { int fd = filtered_maps_fd(); if (fd >= 0) return fd; }
+    if (is_status_path(p)) { int fd = filtered_status_fd(); if (fd >= 0) return fd; }
+    int mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE)) {
+        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (is_maps_path(pathname)) {
-        int fd = open_filtered_maps();
-        if (fd >= 0) return fd;
-    }
-    if (orig_open) return orig_open(pathname, flags, mode);
-    errno = ENOSYS;
-    return -1;
+    if (!g_call_open) return -1;
+    return g_call_open(p, flags, mode);
 }
-static int hook_open64(const char* pathname, int flags, ...) {
-    va_list ap; va_start(ap, flags);
-    mode_t mode = va_arg(ap, mode_t);
-    va_end(ap);
-    if (is_status_path(pathname)) {
-        int fd = open_filtered_status();
-        if (fd >= 0) return fd;
+static int hook_open64(const char* p, int flags, ...) {
+    if (is_maps_path(p)) { int fd = filtered_maps_fd(); if (fd >= 0) return fd; }
+    if (is_status_path(p)) { int fd = filtered_status_fd(); if (fd >= 0) return fd; }
+    int mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE)) {
+        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (is_maps_path(pathname)) {
-        int fd = open_filtered_maps();
-        if (fd >= 0) return fd;
-    }
-    if (orig_open64) return orig_open64(pathname, flags, mode);
-    errno = ENOSYS;
-    return -1;
+    if (!g_call_open64) return -1;
+    return g_call_open64(p, flags, mode);
 }
-static FILE* hook_fopen(const char* pathname, const char* mode) {
-    if (is_status_path(pathname)) {
-        int fd = open_filtered_status();
-        if (fd >= 0) {
-            FILE* f = fdopen(fd, mode);
-            if (f) return f;
-            close(fd);
-        }
+static int hook_openat(int dirfd, const char* p, int flags, ...) {
+    if (is_maps_path(p)) { int fd = filtered_maps_fd(); if (fd >= 0) return fd; }
+    if (is_status_path(p)) { int fd = filtered_status_fd(); if (fd >= 0) return fd; }
+    int mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE)) {
+        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (is_maps_path(pathname)) {
-        int fd = open_filtered_maps();
-        if (fd >= 0) {
-            FILE* f = fdopen(fd, mode);
-            if (f) return f;
-            close(fd);
-        }
-    }
-    if (orig_fopen) return orig_fopen(pathname, mode);
-    return nullptr;
+    if (!g_call_openat) { errno = ENOSYS; return -1; }
+    return g_call_openat(dirfd, p, flags, mode);
 }
-static FILE* hook_fopen64(const char* pathname, const char* mode) {
-    if (is_status_path(pathname)) {
-        int fd = open_filtered_status();
-        if (fd >= 0) {
-            FILE* f = fdopen(fd, mode);
-            if (f) return f;
-            close(fd);
-        }
-    }
-    if (is_maps_path(pathname)) {
-        int fd = open_filtered_maps();
-        if (fd >= 0) {
-            FILE* f = fdopen(fd, mode);
-            if (f) return f;
-            close(fd);
-        }
-    }
-    if (orig_fopen64) return orig_fopen64(pathname, mode);
-    return nullptr;
+static DIR* hook_opendir(const char* p) {
+    if (is_map_files_dir(p)) { errno = ENOENT; return nullptr; }
+    if (!g_call_opendir) { errno = ENOSYS; return nullptr; }
+    return g_call_opendir(p);
 }
-static DIR* hook_opendir(const char* pathname) {
-    if (is_map_files_dir(pathname)) return nullptr;
-    if (orig_opendir) return orig_opendir(pathname);
-    return nullptr;
-}
-struct IterCtx {
+struct DlCtx {
     int (*cb)(struct dl_phdr_info*, size_t, void*);
     void* data;
 };
-static int iter_wrapper(struct dl_phdr_info* info, size_t sz, void* d) {
-    auto* c = static_cast<IterCtx*>(d);
+static int dl_wrap(struct dl_phdr_info* info, size_t sz, void* d) {
+    auto* c = (DlCtx*) d;
     if (info->dlpi_name && is_hidden(info->dlpi_name)) return 0;
     return c->cb(info, sz, c->data);
 }
-static int hook_dl_iterate(int (*cb)(struct dl_phdr_info*, size_t, void*), void* data) {
-    IterCtx ctx{ cb, data };
-    if (orig_dl_iterate) return orig_dl_iterate(iter_wrapper, &ctx);
-    return 0;
+static int hook_dl(int (*cb)(struct dl_phdr_info*, size_t, void*), void* data) {
+    if (!g_call_dl) return 0;
+    DlCtx c{ cb, data };
+    return g_call_dl(dl_wrap, &c);
 }
 extern "C" void stealth_hooks_install() {
-    static bool s_installed = false;
-    if (s_installed) return;
-    s_installed = true;
-    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-    __android_log_print(ANDROID_LOG_INFO, TAG, "stealth init");
-    void* p = dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
+    void* p;
+    void* p64;
+    p = dlsym(RTLD_DEFAULT, "fopen");
     if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_dl_iterate, &tr)) {
-            orig_dl_iterate = (int (*)(int (*)(struct dl_phdr_info*, size_t, void*), void*)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked dl_iterate_phdr");
-        }
+        g_call_fopen = (FILE*(*)(const char*, const char*)) build_trampoline(p);
+        if (g_call_fopen) install_branch(p, (void*) hook_fopen);
     }
-    p = dlsym(RTLD_DEFAULT, "openat");
-    if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_openat, &tr)) {
-            orig_openat = (int (*)(int, const char*, int, ...)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked openat");
-        }
-    }
-    p = dlsym(RTLD_DEFAULT, "openat64");
-    if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_openat64, &tr)) {
-            orig_openat64 = (int (*)(int, const char*, int, ...)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked openat64");
-        }
+    p64 = dlsym(RTLD_DEFAULT, "fopen64");
+    if (p64 && p64 != p) {
+        g_call_fopen64 = (FILE*(*)(const char*, const char*)) build_trampoline(p64);
+        if (g_call_fopen64) install_branch(p64, (void*) hook_fopen64);
+    } else if (p64 == p) {
+        g_call_fopen64 = g_call_fopen;
     }
     p = dlsym(RTLD_DEFAULT, "open");
     if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_open, &tr)) {
-            orig_open = (int (*)(const char*, int, ...)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked open");
-        }
+        g_call_open = (int(*)(const char*, int, ...)) build_trampoline(p);
+        if (g_call_open) install_branch(p, (void*) hook_open);
     }
-    p = dlsym(RTLD_DEFAULT, "open64");
-    if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_open64, &tr)) {
-            orig_open64 = (int (*)(const char*, int, ...)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked open64");
-        }
+    p64 = dlsym(RTLD_DEFAULT, "open64");
+    if (p64 && p64 != p) {
+        g_call_open64 = (int(*)(const char*, int, ...)) build_trampoline(p64);
+        if (g_call_open64) install_branch(p64, (void*) hook_open64);
+    } else if (p64 == p) {
+        g_call_open64 = g_call_open;
     }
-    p = dlsym(RTLD_DEFAULT, "fopen");
+    p = dlsym(RTLD_DEFAULT, "openat");
     if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_fopen, &tr)) {
-            orig_fopen = (FILE* (*)(const char*, const char*)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked fopen");
-        }
-    }
-    p = dlsym(RTLD_DEFAULT, "fopen64");
-    if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_fopen64, &tr)) {
-            orig_fopen64 = (FILE* (*)(const char*, const char*)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked fopen64");
-        }
+        g_call_openat = (int(*)(int, const char*, int, ...)) build_trampoline(p);
+        if (g_call_openat) install_branch(p, (void*) hook_openat);
     }
     p = dlsym(RTLD_DEFAULT, "opendir");
     if (p) {
-        void* tr = nullptr;
-        if (install_hook(p, (void*) hook_opendir, &tr)) {
-            orig_opendir = (DIR* (*)(const char*)) tr;
-            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked opendir");
-        }
+        g_call_opendir = (DIR*(*)(const char*)) build_trampoline(p);
+        if (g_call_opendir) install_branch(p, (void*) hook_opendir);
+    }
+    p = dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
+    if (p) {
+        g_call_dl = (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
+                    build_trampoline(p);
+        if (g_call_dl) install_branch(p, (void*) hook_dl);
     }
 }
 END_PHANTOM
+
+for f in Bcore/build.gradle Bcore/build.gradle.kts black-reflection/build.gradle black-reflection/build.gradle.kts compiler/build.gradle compiler/build.gradle.kts; do
+    if [ -f "$f" ]; then
+        sed -i 's/FreeReflection:3\.2\.2/FreeReflection:3.2.0/g' "$f" || true
+    fi
+done
+
+echo "All 36 files created and patched"
