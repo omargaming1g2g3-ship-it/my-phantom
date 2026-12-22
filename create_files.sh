@@ -1284,22 +1284,21 @@ public final class AgentBridge {
         EspState.publishVehicles(vs.toArray(new EspState.Vehicle[0]));
         sTick = SystemClock.elapsedRealtime();
         if (!sSynced && sTick > 0) {
-            sSynced = true;
-            syncConfig();
+            if (syncConfig()) sSynced = true;
         }
     }
-    private static void syncConfig() {
-        try {
-            send(AgentCmd.AIM_ENABLE, LiveState.getBool("aim_enabled", false) ? 1f : 0f);
-            send(AgentCmd.AIM_FOV, LiveState.getInt("aim_fov", 120));
-            boolean head = LiveState.getBool("aim_head", true);
-            boolean chest = LiveState.getBool("aim_chest", false);
-            int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
-            send(AgentCmd.AIM_TARGET, tgt);
-            send(AgentCmd.MAX_DIST, LiveState.getInt("esp_max_dist", 400));
-            send(AgentCmd.CAM_FOV, LiveState.getInt("ipad_fov", 90));
-            send(AgentCmd.AIM_PLAYERS_ONLY, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
-        } catch (Throwable ignored) {}
+    private static boolean syncConfig() {
+        boolean ok = true;
+        ok &= sendEx(AgentCmd.AIM_ENABLE, LiveState.getBool("aim_enabled", false) ? 1f : 0f);
+        ok &= sendEx(AgentCmd.AIM_FOV, LiveState.getInt("aim_fov", 120));
+        boolean head = LiveState.getBool("aim_head", true);
+        boolean chest = LiveState.getBool("aim_chest", false);
+        int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
+        ok &= sendEx(AgentCmd.AIM_TARGET, tgt);
+        ok &= sendEx(AgentCmd.MAX_DIST, LiveState.getInt("esp_max_dist", 400));
+        ok &= sendEx(AgentCmd.CAM_FOV, LiveState.getInt("ipad_fov", 90));
+        ok &= sendEx(AgentCmd.AIM_PLAYERS_ONLY, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
+        return ok;
     }
     private static String readStr(ByteBuffer b, int off, int max) {
         byte[] tmp = new byte[max];
@@ -1321,7 +1320,7 @@ public final class AgentBridge {
     public static void dumpOffsets()         { send(AgentCmd.DUMP, 0f); }
     public static void setCameraFov(float f) { send(AgentCmd.CAM_FOV, f); }
     public static void setAimPlayersOnly(boolean on) { send(AgentCmd.AIM_PLAYERS_ONLY, on ? 1f : 0f); }
-    private static synchronized void send(int cmd, float val) {
+    private static synchronized boolean sendEx(int cmd, float val) {
         try {
             if (sCtlSock == null || !sCtlSock.isConnected()) {
                 sCtlSock = new LocalSocket();
@@ -1332,11 +1331,14 @@ public final class AgentBridge {
             ByteBuffer bb = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
             bb.putInt(cmd); bb.putFloat(val);
             os.write(bb.array()); os.flush();
+            return true;
         } catch (Throwable t) {
             try { if (sCtlSock != null) sCtlSock.close(); } catch (Throwable ignored) {}
             sCtlSock = null;
+            return false;
         }
     }
+    private static void send(int cmd, float val) { sendEx(cmd, val); }
     public static boolean alive() { return SystemClock.elapsedRealtime() - sTick < 2000; }
 }
 END_PHANTOM
@@ -1835,8 +1837,15 @@ static void collect_class(uintptr_t& cache, const char* want, std::vector<uintpt
         if (cache && cls == cache) { out.push_back(o); return; }
         char nm[64];
         if (!object_name(o, nm, sizeof(nm))) return;
-        if (strcmp(nm, want) == 0) { cache = cls; out.push_back(o); }
+        if (strstr(nm, want) != nullptr) { cache = cls; out.push_back(o); }
     });
+}
+static void collect_class_any(uintptr_t& cache, const char* const* wants,
+                              std::vector<uintptr_t>& out) {
+    for (int i = 0; wants[i]; ++i) {
+        collect_class(cache, wants[i], out);
+        if (!out.empty()) return;
+    }
 }
 static bool valid_cam(uintptr_t c) {
     if (!valid_ptr(c)) return false;
@@ -1849,10 +1858,14 @@ static bool valid_cam(uintptr_t c) {
     return fabsf(x) < 1e7f && fabsf(y) < 1e7f && fabsf(z) < 1e7f;
 }
 extern "C" uintptr_t ue_find_pc() {
+    static const char* kPc[] = {
+        "ASTExtraPlayerController",
+        "STExtraPlayerController",
+        "PlayerController",
+        nullptr
+    };
     std::vector<uintptr_t> pcs;
-    collect_class(g_cls_pc, "ASTExtraPlayerController", pcs);
-    if (pcs.empty()) collect_class(g_cls_pc, "STExtraPlayerController", pcs);
-    if (pcs.empty()) collect_class(g_cls_pc, "PlayerController", pcs);
+    collect_class_any(g_cls_pc, kPc, pcs);
     const uintptr_t cands[] = { 0x548ULL, 0x4E8ULL, 0x498ULL };
     for (uintptr_t pc : pcs)
         for (uintptr_t off : cands) {
@@ -1970,8 +1983,15 @@ static float read_fstring(uintptr_t a, char* out, int max) {
 extern "C" int ue_fill_players(const float* camPos, const float* camRot, float fov,
                                int sw, int sh, int localTeam, float maxDist,
                                PhantomPlayer* out, int maxOut) {
+    static const char* kChars[] = {
+        "ASTExtraPlayerCharacter",
+        "STExtraPlayerCharacter",
+        "ASTExtraBaseCharacter",
+        "STExtraBaseCharacter",
+        nullptr
+    };
     std::vector<uintptr_t> chs;
-    collect_class(g_cls_char, "ASTExtraBaseCharacter", chs);
+    collect_class_any(g_cls_char, kChars, chs);
     int n = 0;
     for (uintptr_t ch : chs) {
         if (n >= maxOut) break;
@@ -2035,13 +2055,25 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
 extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
                             int sw, int sh, float maxDist,
                             PhantomLoot* out, int maxOut) {
+    static const char* kWeapons[] = {
+        "STExtraWeapon",
+        "STExtraWeaponBase",
+        "WeaponBase",
+        nullptr
+    };
+    static const char* kCrates[] = {
+        "STExtraPickUpWrapperActor",
+        "PickUpListWrapperActor",
+        "PickUpWrapperActor",
+        nullptr
+    };
     struct Entry { uintptr_t obj; const char* label; };
     std::vector<Entry> entries;
     std::vector<uintptr_t> objs;
-    collect_class(g_cls_weapon, "STExtraWeapon", objs);
+    collect_class_any(g_cls_weapon, kWeapons, objs);
     for (auto& o : objs) entries.push_back({o, "weapon"});
     objs.clear();
-    collect_class(g_cls_crate, "STExtraPickUpWrapperActor", objs);
+    collect_class_any(g_cls_crate, kCrates, objs);
     for (auto& o : objs) entries.push_back({o, "crate"});
     int n = 0;
     for (auto& e : entries) {
@@ -2069,8 +2101,14 @@ extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
 extern "C" int ue_fill_vehicles(const float* camPos, const float* camRot, float fov,
                                 int sw, int sh, float maxDist,
                                 PhantomVehicle* out, int maxOut) {
+    static const char* kVehs[] = {
+        "STExtraVehicleBase",
+        "STExtraWheeledVehicle",
+        "VehicleBase",
+        nullptr
+    };
     std::vector<uintptr_t> objs;
-    collect_class(g_cls_veh, "STExtraVehicleBase", objs);
+    collect_class_any(g_cls_veh, kVehs, objs);
     int n = 0;
     for (uintptr_t o : objs) {
         if (n >= maxOut) break;
@@ -2549,7 +2587,7 @@ static void* main_loop(void*) {
 }
 static void apply_command(int32_t cmd, float val) {
     switch (cmd) {
-        case 1:  g_aim_enabled = 1; break;
+        case 1:  g_aim_enabled = (val > 0.5f) ? 1 : 0; break;
         case 2:  g_aim_enabled = 0; break;
         case 3:  g_aim_fov = (val > 1.f && val < 360.f) ? val : 120.f; break;
         case 4:  if (val > 10.f && val < 1000.f) g_shm->maxDist = val; break;
