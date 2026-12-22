@@ -84,8 +84,7 @@ jobs:
           keytool -genkeypair -v \
             -keystore phantom.jks \
             -alias phantom \
-            -keyalg RSA \
-            -keysize 2048 -validity 10000 \
+            -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass phantom123 -keypass phantom123 \
             -dname "CN=Phantom, OU=Dev, O=Dev, L=Dev, S=Dev, C=US"
 
