@@ -10,7 +10,6 @@
 #include <sys/types.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
-#include <sys/ptrace.h>
 #include <link.h>
 #include <dirent.h>
 #include <cerrno>
@@ -98,7 +97,6 @@ static int   (*g_call_open64)(const char*, int, ...) = nullptr;
 static int   (*g_call_openat)(int, const char*, int, ...) = nullptr;
 static DIR*  (*g_call_opendir)(const char*) = nullptr;
 static int   (*g_call_dl)(int (*)(struct dl_phdr_info*, size_t, void*), void*) = nullptr;
-static long  (*g_call_ptrace)(int, pid_t, void*, void*) = nullptr;
 static ssize_t (*g_call_readlink)(const char*, char*, size_t) = nullptr;
 static ssize_t (*g_call_readlinkat)(int, const char*, char*, size_t) = nullptr;
 static int   (*g_call_dladdr)(const void*, Dl_info*) = nullptr;
@@ -307,12 +305,6 @@ static int hook_dl(int (*cb)(struct dl_phdr_info*, size_t, void*), void* data) {
     DlCtx c{ cb, data };
     return g_call_dl(dl_wrap, &c);
 }
-static long hook_ptrace(int request, pid_t pid, void* addr, void* data) {
-    if (request == PTRACE_TRACEME) return 0;
-    if ((request == PTRACE_ATTACH || request == PTRACE_SEIZE) && pid == getpid()) return 0;
-    if (!g_call_ptrace) return -1;
-    return g_call_ptrace(request, pid, addr, data);
-}
 static ssize_t hook_readlink(const char* p, char* buf, size_t sz) {
     if (is_map_files_path(p) || is_hidden(p)) { errno = ENOENT; return -1; }
     if (!g_call_readlink) { errno = ENOSYS; return -1; }
@@ -372,11 +364,6 @@ extern "C" void stealth_hooks_install() {
         g_call_dl = (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
                     build_trampoline(p);
         if (g_call_dl) install_branch(p, (void*) hook_dl);
-    }
-    p = dlsym(RTLD_DEFAULT, "ptrace");
-    if (p) {
-        g_call_ptrace = (long(*)(int, pid_t, void*, void*)) build_trampoline(p);
-        if (g_call_ptrace) install_branch(p, (void*) hook_ptrace);
     }
     p = dlsym(RTLD_DEFAULT, "readlink");
     if (p) {
