@@ -48,6 +48,7 @@ static volatile float g_aim_fov     = 120.f;
 static volatile int   g_aim_sign    = 1;
 static volatile float g_loot_dist   = 200.f;
 static volatile float g_veh_dist    = 300.f;
+static volatile float g_aim_max_dist = 150.f;
 static uint64_t       g_aim_last_ms = 0;
 static uint64_t       g_aim_track_ms = 0;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -157,6 +158,7 @@ static void aim_tick() {
     for (int i = 0; i < g_shm->playerCount && i < MAX_PLAYERS; i++) {
         auto& p = g_shm->players[i];
         if (g_shm->aimPlayersOnly && p.isBot) continue;
+        if (p.distance > g_aim_max_dist) continue;
         float dX, dY;
         if (g_aim_target == 0) {
             dX = p.deltaX; dY = p.deltaY;
@@ -334,6 +336,7 @@ static void apply_command(int32_t cmd, float val) {
         case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
         case 12: if (val > 10.f && val < 1000.f) g_loot_dist = val; break;
         case 13: if (val > 10.f && val < 1000.f) g_veh_dist = val; break;
+        case 14: if (val > 10.f && val < 1000.f) g_aim_max_dist = val; break;
     }
 }
 static int bind_unix(const char* name) {
