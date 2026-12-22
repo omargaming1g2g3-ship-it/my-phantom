@@ -168,6 +168,7 @@ public final class AgentBridge {
         ok &= sendEx(AgentCmd.MAX_DIST, LiveState.getInt("esp_max_dist", 400));
         ok &= sendEx(AgentCmd.LOOT_DIST, LiveState.getInt("esp_loot_dist", 200));
         ok &= sendEx(AgentCmd.VEH_DIST, LiveState.getInt("esp_veh_dist", 300));
+        ok &= sendEx(AgentCmd.AIM_MAX_DIST, LiveState.getInt("aim_max_dist", 150));
         ok &= sendEx(AgentCmd.CAM_FOV, LiveState.getInt("ipad_fov", 90));
         ok &= sendEx(AgentCmd.AIM_PLAYERS_ONLY, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
         return ok;
@@ -190,6 +191,7 @@ public final class AgentBridge {
     public static void setMaxDist(float m)   { send(AgentCmd.MAX_DIST, m); }
     public static void setLootDist(float m)  { send(AgentCmd.LOOT_DIST, m); }
     public static void setVehDist(float m)   { send(AgentCmd.VEH_DIST, m); }
+    public static void setAimMaxDist(float m) { send(AgentCmd.AIM_MAX_DIST, m); }
     public static void flipAimSign()         { send(AgentCmd.FLIP_SIGN, 0f); }
     public static void dumpOffsets()         { send(AgentCmd.DUMP, 0f); }
     public static void setCameraFov(float f) { send(AgentCmd.CAM_FOV, f); }
