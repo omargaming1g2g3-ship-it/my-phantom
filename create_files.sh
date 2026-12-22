@@ -182,10 +182,42 @@ public class PhantomApp extends Application {
     @Override protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
         try {
-            top.niunaijun.blackbox.BlackBoxCore.get().doAttachBaseContext(base,
-                new top.niunaijun.blackbox.ClientConfiguration() {
-                    @Override public String getHostPackageName() { return base.getPackageName(); }
-                });
+            Object core = top.niunaijun.blackbox.BlackBoxCore.get();
+            java.lang.reflect.Method doAttach = null;
+            for (java.lang.reflect.Method m : core.getClass().getMethods()) {
+                if (m.getName().equals("doAttachBaseContext") && m.getParameterCount() == 2) {
+                    doAttach = m;
+                    break;
+                }
+            }
+            if (doAttach != null) {
+                Class<?> cfgType = doAttach.getParameterTypes()[1];
+                Object cfg = null;
+                if (cfgType.isInterface()) {
+                    cfg = java.lang.reflect.Proxy.newProxyInstance(
+                        cfgType.getClassLoader(),
+                        new Class<?>[]{cfgType},
+                        (proxy, fn, args) -> {
+                            if (fn.getName().equals("getHostPackageName")) return base.getPackageName();
+                            Class<?> rt = fn.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == long.class) return 0L;
+                            if (rt == float.class) return 0f;
+                            if (rt == double.class) return 0d;
+                            return null;
+                        });
+                } else {
+                    try {
+                        cfg = cfgType.getDeclaredConstructor().newInstance();
+                        try {
+                            java.lang.reflect.Method setter = cfgType.getMethod("setHostPackageName", String.class);
+                            setter.invoke(cfg, base.getPackageName());
+                        } catch (Throwable ignored2) {}
+                    } catch (Throwable ignored2) { cfg = null; }
+                }
+                if (cfg != null) doAttach.invoke(core, base, cfg);
+            }
         } catch (Throwable ignored) {}
     }
     @Override public void onCreate() {
@@ -462,7 +494,7 @@ public class OverlayService extends Service {
         try { if (esp   != null) wm.removeView(esp);   } catch (Throwable ignored) {}
         try { if (radar != null) wm.removeView(radar); } catch (Throwable ignored) {}
         try { if (menu  != null) wm.removeView(menu);  } catch (Throwable ignored) {}
-        esp = radar = menu = null;
+        esp = null; radar = null; menu = null;
     }
     @Override public IBinder onBind(Intent i) { return null; }
 }
@@ -911,11 +943,9 @@ public class FovSliderView extends View {
     }
     public float getFov() { return value; }
     @Override protected void onMeasure(int w, int h) {
-        setMeasuredDimension(measure(w, 800), measure(h, 120));
-    }
-    private int measure(int spec, int def) {
-        int mode = MeasureSpec.getMode(spec), size = MeasureSpec.getSize(spec);
-        return mode == MeasureSpec.UNSPECIFIED ? def : size;
+        int mw = MeasureSpec.getMode(w) == MeasureSpec.UNSPECIFIED ? 800 : MeasureSpec.getSize(w);
+        int mh = MeasureSpec.getMode(h) == MeasureSpec.UNSPECIFIED ? 120 : MeasureSpec.getSize(h);
+        setMeasuredDimension(mw, mh);
     }
     @Override protected void onDraw(android.graphics.Canvas c) {
         int y = getHeight() / 2;
