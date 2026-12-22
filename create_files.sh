@@ -764,7 +764,6 @@ public class ModMenuView extends LinearLayout {
         addToggle("esp_lines", "Snag lines");
         addToggle("esp_loot", "Loot ESP");
         addToggle("esp_vehicles", "Vehicles ESP");
-        addToggle("egg_esp", "Egg Lv3/4 ESP");
         addSeek("esp_max_dist", 50, 400, "Max dist (m)");
         addDiagButton();
     }
@@ -858,7 +857,6 @@ public class ModMenuView extends LinearLayout {
     private void applyFeature(String key, boolean on) {
         if (key.equals("aim_enabled")) AgentBridge.setAim(on);
         if (key.equals("aim_players_only")) AgentBridge.setAimPlayersOnly(on);
-        if (key.equals("egg_esp")) { AgentBridge.setEggEsp(on); EspCanvas.forceInvalidate(); }
         if (key.equals("aim_head") || key.equals("aim_chest")) {
             boolean head = LiveState.getBool("aim_head", true);
             boolean chest = LiveState.getBool("aim_chest", false);
@@ -884,7 +882,6 @@ public class EspCanvas extends View {
     private static volatile EspCanvas sInstance;
     private final Paint box = new Paint(), line = new Paint(), text = new Paint();
     private final Paint health = new Paint(), loot = new Paint(), vehicle = new Paint();
-    private final Paint egg = new Paint(), eggText = new Paint();
     private final Paint fovCircle = new Paint();
     private long lastDraw = 0L;
     private static final long MIN_FRAME_MS = 16L;
@@ -897,8 +894,6 @@ public class EspCanvas extends View {
         health.setColor(Color.GREEN);
         loot.setColor(0xFF00E5FF); loot.setStyle(Paint.Style.STROKE); loot.setStrokeWidth(2f);
         vehicle.setColor(0xFFFFAA00); vehicle.setStyle(Paint.Style.STROKE); vehicle.setStrokeWidth(2f);
-        egg.setColor(0xFFFFD700); egg.setStyle(Paint.Style.STROKE); egg.setStrokeWidth(3f);
-        eggText.setColor(0xFFFFD700); eggText.setTextSize(28f);
         fovCircle.setColor(0x8800E5FF); fovCircle.setStyle(Paint.Style.STROKE); fovCircle.setStrokeWidth(2f);
         sInstance = this;
     }
@@ -926,18 +921,8 @@ public class EspCanvas extends View {
             any = true;
             EspState.Loot[] ls = EspState.snapshotLoot();
             if (ls != null) for (EspState.Loot l : ls) {
-                if (l.type == 2) continue;
                 c.drawCircle(l.screenX, l.screenY, 8f, loot);
                 c.drawText(l.label + " " + (int) l.distanceMeters + "m", l.screenX + 12, l.screenY, text);
-            }
-        }
-        if (LiveState.getBool("egg_esp", false)) {
-            any = true;
-            EspState.Loot[] ls = EspState.snapshotLoot();
-            if (ls != null) for (EspState.Loot l : ls) {
-                if (l.type != 2) continue;
-                c.drawCircle(l.screenX, l.screenY, 14f, egg);
-                c.drawText(l.label + " " + (int) l.distanceMeters + "m", l.screenX + 18, l.screenY, eggText);
             }
         }
         if (LiveState.getBool("esp_vehicles", false)) {
@@ -1314,7 +1299,6 @@ public final class AgentBridge {
             send(AgentCmd.MAX_DIST, LiveState.getInt("esp_max_dist", 400));
             send(AgentCmd.CAM_FOV, LiveState.getInt("ipad_fov", 90));
             send(AgentCmd.AIM_PLAYERS_ONLY, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
-            send(AgentCmd.EGG_ESP, LiveState.getBool("egg_esp", false) ? 1f : 0f);
         } catch (Throwable ignored) {}
     }
     private static String readStr(ByteBuffer b, int off, int max) {
@@ -1337,7 +1321,6 @@ public final class AgentBridge {
     public static void dumpOffsets()         { send(AgentCmd.DUMP, 0f); }
     public static void setCameraFov(float f) { send(AgentCmd.CAM_FOV, f); }
     public static void setAimPlayersOnly(boolean on) { send(AgentCmd.AIM_PLAYERS_ONLY, on ? 1f : 0f); }
-    public static void setEggEsp(boolean on)         { send(AgentCmd.EGG_ESP, on ? 1f : 0f); }
     private static synchronized void send(int cmd, float val) {
         try {
             if (sCtlSock == null || !sCtlSock.isConnected()) {
@@ -1365,7 +1348,6 @@ public final class AgentCmd {
     public static final int FLIP_SIGN = 5, DUMP = 6, CAM_FOV = 7, SET_W = 8, SET_H = 9;
     public static final int AIM_TARGET = 10;
     public static final int AIM_PLAYERS_ONLY = 11;
-    public static final int EGG_ESP = 12;
 }
 END_PHANTOM
 
@@ -1710,8 +1692,6 @@ cat > app/src/main/cpp/ue.cpp << 'END_PHANTOM'
 #include "phantom_shm.h"
 #include "safe_mem.h"
 #include <cstring>
-#include <cstdlib>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -1727,10 +1707,6 @@ static uintptr_t g_blocks_cache = 0;
 static uint32_t  g_stride_cache = 0;
 static uintptr_t g_pc_cache  = 0;
 static uintptr_t g_cam_cache = 0;
-struct EggClass { uintptr_t cls; int level; };
-static std::vector<EggClass> g_egg_classes;
-static int g_egg_miss = 0;
-static void egg_cache_reset() { g_egg_classes.clear(); g_egg_miss = 0; }
 extern "C" uintptr_t ue_base() { return g_base; }
 extern "C" uintptr_t ue_camera_of(uintptr_t pc);
 extern "C" uintptr_t ue_find_pc();
@@ -1744,7 +1720,6 @@ extern "C" void ue_set_globals(uint64_t uw, uint64_t gn, uint64_t go) {
     }
     g_blocks_cache = 0; g_stride_cache = 0;
     g_pc_cache = 0; g_cam_cache = 0;
-    egg_cache_reset();
 }
 extern "C" void ue_set_base(uintptr_t b) {
     g_base = b;
@@ -1752,7 +1727,6 @@ extern "C" void ue_set_base(uintptr_t b) {
     g_guobj  = b + g_off_guobject;
     g_blocks_cache = 0; g_stride_cache = 0;
     g_pc_cache = 0; g_cam_cache = 0;
-    egg_cache_reset();
 }
 template <typename T>
 static T rdv(uintptr_t a, T def = T{}) {
@@ -1863,77 +1837,6 @@ static void collect_class(uintptr_t& cache, const char* want, std::vector<uintpt
         if (!object_name(o, nm, sizeof(nm))) return;
         if (strcmp(nm, want) == 0) { cache = cls; out.push_back(o); }
     });
-}
-static bool contains_ci(const char* s, const char* sub) {
-    if (!s || !sub) return false;
-    size_t n = strlen(sub);
-    if (n == 0) return true;
-    for (const char* p = s; *p; ++p) {
-        size_t i = 0;
-        while (i < n && p[i] &&
-               tolower((unsigned char) p[i]) == tolower((unsigned char) sub[i])) i++;
-        if (i == n) return true;
-    }
-    return false;
-}
-static int parse_egg_level(const char* nm) {
-    if (!nm) return 0;
-    const char* p = nm;
-    while (*p) {
-        if (*p == 'L' || *p == 'l') {
-            const char* q = p + 1;
-            if (*q == 'v' || *q == 'V') {
-                q++;
-            } else if ((q[0] == 'e' || q[0] == 'E') &&
-                       (q[1] == 'v' || q[1] == 'V') &&
-                       (q[2] == 'e' || q[2] == 'E') &&
-                       (q[3] == 'l' || q[3] == 'L')) {
-                q += 4;
-            } else {
-                q = nullptr;
-            }
-            if (q && *q >= '0' && *q <= '9') {
-                int v = *q - '0';
-                if (v == 3 || v == 4) return v;
-            }
-        }
-        p++;
-    }
-    const char* e = strstr(nm, "Egg");
-    if (!e) e = strstr(nm, "egg");
-    if (e) {
-        for (const char* q = e + 3; *q; ++q) {
-            if (*q == '3') return 3;
-            if (*q == '4') return 4;
-        }
-    }
-    return 0;
-}
-struct EggObj { uintptr_t obj; int level; };
-static void collect_egg_objects(std::vector<EggObj>& out) {
-    if (g_egg_classes.empty()) {
-        if (g_egg_miss > 0 && (g_egg_miss % 100) != 0) { g_egg_miss++; return; }
-        g_egg_miss++;
-        for_each_object([&](uintptr_t o) {
-            uintptr_t cls = rdv<uintptr_t>(o + 0x10);
-            if (!valid_ptr(cls)) return;
-            for (auto& e : g_egg_classes)
-                if (e.cls == cls) { out.push_back({o, e.level}); return; }
-            char nm[64];
-            if (!object_name(o, nm, sizeof(nm))) return;
-            if (!contains_ci(nm, "egg") && !contains_ci(nm, "lucky")) return;
-            int lv = parse_egg_level(nm);
-            g_egg_classes.push_back({cls, lv});
-            out.push_back({o, lv});
-        });
-    } else {
-        for_each_object([&](uintptr_t o) {
-            uintptr_t cls = rdv<uintptr_t>(o + 0x10);
-            if (!valid_ptr(cls)) return;
-            for (auto& e : g_egg_classes)
-                if (e.cls == cls) { out.push_back({o, e.level}); return; }
-        });
-    }
 }
 static bool valid_cam(uintptr_t c) {
     if (!valid_ptr(c)) return false;
@@ -2131,23 +2034,15 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
 }
 extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
                             int sw, int sh, float maxDist,
-                            PhantomLoot* out, int maxOut, int includeEggs) {
-    struct Entry { uintptr_t obj; const char* label; int type; };
+                            PhantomLoot* out, int maxOut) {
+    struct Entry { uintptr_t obj; const char* label; };
     std::vector<Entry> entries;
     std::vector<uintptr_t> objs;
     collect_class(g_cls_weapon, "STExtraWeapon", objs);
-    for (auto& o : objs) entries.push_back({o, "weapon", 0});
+    for (auto& o : objs) entries.push_back({o, "weapon"});
     objs.clear();
     collect_class(g_cls_crate, "STExtraPickUpWrapperActor", objs);
-    for (auto& o : objs) entries.push_back({o, "crate", 0});
-    if (includeEggs) {
-        std::vector<EggObj> eggs;
-        collect_egg_objects(eggs);
-        for (auto& e : eggs) {
-            if (e.level != 3 && e.level != 4) continue;
-            entries.push_back({e.obj, e.level == 3 ? "Egg Lv3" : "Egg Lv4", 2});
-        }
-    }
+    for (auto& o : objs) entries.push_back({o, "crate"});
     int n = 0;
     for (auto& e : entries) {
         if (n >= maxOut) break;
@@ -2166,7 +2061,6 @@ extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
         memset(&l, 0, sizeof(l));
         l.screenX = s[0]; l.screenY = s[1];
         l.distance = dist;
-        l.type = e.type;
         strcpy(l.label, e.label);
         n++;
     }
@@ -2382,6 +2276,7 @@ cat > app/src/main/cpp/agent.cpp << 'END_PHANTOM'
 #include <cmath>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <android/log.h>
 #include "phantom_shm.h"
 #include "safe_mem.h"
@@ -2398,7 +2293,7 @@ extern "C" {
     uintptr_t ue_camera_of(uintptr_t);
     int ue_local_team(uintptr_t);
     int ue_fill_players(const float*, const float*, float, int, int, int, float, PhantomPlayer*, int);
-    int ue_fill_loot(const float*, const float*, float, int, int, float, PhantomLoot*, int, int);
+    int ue_fill_loot(const float*, const float*, float, int, int, float, PhantomLoot*, int);
     int ue_fill_vehicles(const float*, const float*, float, int, int, float, PhantomVehicle*, int);
     bool phantom_dump_offsets(uint64_t*, uint64_t*, uint64_t*);
     void stealth_hooks_install();
@@ -2410,7 +2305,6 @@ static volatile int   g_aim_enabled = 0;
 static volatile int   g_aim_target  = 0;
 static volatile float g_aim_fov     = 120.f;
 static volatile int   g_aim_sign    = 1;
-static volatile int   g_egg_enabled = 0;
 static uint64_t       g_aim_last_ms = 0;
 static uint64_t       g_aim_track_ms = 0;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -2446,6 +2340,35 @@ static bool json_hex(const char* json, const char* key, uint64_t* out) {
     *out = strtoull(p, nullptr, 16);
     return *out != 0;
 }
+static void xor_buf(uint8_t* buf, size_t n, uint8_t key) {
+    for (size_t i = 0; i < n; i++) buf[i] ^= key;
+}
+static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
+    FILE* f = fopen(OFFSETS_PATH, "rb");
+    if (!f) return false;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return false;
+    xor_buf((uint8_t*) buf, n, 0xA7);
+    buf[n] = 0;
+    bool ok_uw = json_hex(buf, "\"UWorld\"", uw);
+    bool ok_gn = json_hex(buf, "\"GNames\"", gn);
+    bool ok_go = json_hex(buf, "\"GUObject\"", go);
+    return ok_uw || ok_gn || ok_go;
+}
+static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf),
+        "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
+        (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
+    if (n <= 0) return;
+    xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
+    FILE* f = fopen(OFFSETS_PATH, "wb");
+    if (!f) return;
+    fwrite(buf, 1, (size_t) n, f);
+    fclose(f);
+}
 static const struct { uint64_t uw, gn, go; } kKnown[] = {
     { 0x10D1B788ULL, 0x89750B0ULL,  0xEB04D00ULL  },
     { 0x10D1B788ULL, 0x75992D4ULL,  0x10259580ULL },
@@ -2463,20 +2386,10 @@ static void detect_offsets() {
     __android_log_print(ANDROID_LOG_WARN, TAG, "no known offset set validated");
 }
 static void load_offsets() {
-    FILE* f = fopen(OFFSETS_PATH, "r");
-    if (f) {
-        char buf[1024];
-        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-        fclose(f);
-        buf[n] = 0;
-        uint64_t uw, gn, go;
-        bool ok_uw = json_hex(buf, "\"UWorld\"", &uw);
-        bool ok_gn = json_hex(buf, "\"GNames\"", &gn);
-        bool ok_go = json_hex(buf, "\"GUObject\"", &go);
-        if (ok_uw || ok_gn || ok_go) {
-            ue_set_globals(ok_uw ? uw : 0, ok_gn ? gn : 0, ok_go ? go : 0);
-            if (ue_validate_globals()) return;
-        }
+    uint64_t uw = 0, gn = 0, go = 0;
+    if (read_offsets_file(&uw, &gn, &go)) {
+        ue_set_globals(uw, gn, go);
+        if (ue_validate_globals()) return;
     }
     if (!ue_base()) return;
     detect_offsets();
@@ -2484,15 +2397,10 @@ static void load_offsets() {
     static int s_dumped = 0;
     if (s_dumped) return;
     s_dumped = 1;
-    uint64_t uw = 0, gn = 0, go = 0;
+    uw = 0; gn = 0; go = 0;
     if (phantom_dump_offsets(&uw, &gn, &go)) {
         ue_set_globals(uw, gn, go);
-        FILE* wf = fopen(OFFSETS_PATH, "w");
-        if (wf) {
-            fprintf(wf, "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
-                    (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
-            fclose(wf);
-        }
+        write_offsets_file(uw, gn, go);
         __android_log_print(ANDROID_LOG_INFO, TAG,
             "auto-dumped uw=0x%llx gn=0x%llx go=0x%llx",
             (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
@@ -2544,6 +2452,27 @@ static void aim_tick() {
     phantom_safe_write(cam + 0x460ULL, &np, 4);
     phantom_safe_write(cam + 0x464ULL, &ny, 4);
 }
+static void* thread_renamer(void*) {
+    static const char* names[] = {
+        "FinalizerDaemon",
+        "Binder:1_1",
+        "Binder:1_2",
+        "RenderThread",
+        "GpuThread",
+        "Signal Catcher",
+        "HeapTaskDaemon",
+        "TimerQueue",
+        "HwUI Task",
+        "perfetto_hprof"
+    };
+    const int n = (int) (sizeof(names) / sizeof(names[0]));
+    while (g_running) {
+        usleep(30 * 1000000);
+        int idx = rand() % n;
+        pthread_setname_np(pthread_self(), names[idx]);
+    }
+    return nullptr;
+}
 static void* socket_loop(void*);
 static void* main_loop(void*) {
     pthread_setname_np(pthread_self(), "RenderThread");
@@ -2590,7 +2519,7 @@ static void* main_loop(void*) {
                                                   sw, sh, g_shm->localTeam, maxD,
                                                   g_shm->players, MAX_PLAYERS);
             g_shm->lootCount    = ue_fill_loot(g_shm->camPos, g_shm->camRot, g_shm->fov,
-                                               sw, sh, 200.f, g_shm->loot, MAX_LOOT, g_egg_enabled);
+                                               sw, sh, 200.f, g_shm->loot, MAX_LOOT);
             g_shm->vehicleCount = ue_fill_vehicles(g_shm->camPos, g_shm->camRot, g_shm->fov,
                                                    sw, sh, 300.f, g_shm->vehicles, MAX_VEH);
         }
@@ -2629,12 +2558,7 @@ static void apply_command(int32_t cmd, float val) {
             uint64_t uw = 0, gn = 0, go = 0;
             if (phantom_dump_offsets(&uw, &gn, &go)) {
                 ue_set_globals(uw, gn, go);
-                FILE* f = fopen(OFFSETS_PATH, "w");
-                if (f) {
-                    fprintf(f, "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
-                            (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
-                    fclose(f);
-                }
+                write_offsets_file(uw, gn, go);
                 snprintf(g_shm->stage, sizeof(g_shm->stage), "dumped");
             } else {
                 snprintf(g_shm->stage, sizeof(g_shm->stage), "dump-failed");
@@ -2656,7 +2580,6 @@ static void apply_command(int32_t cmd, float val) {
             break;
         }
         case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
-        case 12: g_egg_enabled = (val > 0.5f) ? 1 : 0; break;
     }
 }
 static int bind_unix(const char* name) {
@@ -2738,6 +2661,8 @@ static void agent_ctor() {
     load_offsets();
     pthread_t t1;
     pthread_create(&t1, nullptr, main_loop, nullptr);
+    pthread_t t2;
+    pthread_create(&t2, nullptr, thread_renamer, nullptr);
 }
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
     return JNI_VERSION_1_6;
@@ -2866,7 +2791,9 @@ cat > app/src/main/cpp/stealth_hooks.cpp << 'END_PHANTOM'
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <link.h>
+#include <dirent.h>
 #include <cerrno>
 #include <vector>
 #include <string>
@@ -2882,6 +2809,15 @@ static bool is_maps_path(const char* p) {
     if (!p) return false;
     if (strncmp(p, "/proc/", 6) != 0) return false;
     return strstr(p, "/maps") != nullptr || strstr(p, "/smaps") != nullptr;
+}
+static bool is_status_path(const char* p) {
+    if (!p) return false;
+    if (strncmp(p, "/proc/", 6) != 0) return false;
+    return strstr(p, "/status") != nullptr;
+}
+static bool is_map_files_dir(const char* p) {
+    if (!p) return false;
+    return strstr(p, "/map_files") != nullptr;
 }
 static bool insn_safe_to_relocate(uint32_t insn) {
     if ((insn & 0x7C000000u) == 0x14000000u) return false;
@@ -2964,15 +2900,57 @@ static int open_filtered_maps() {
     lseek(dst, 0, SEEK_SET);
     return dst;
 }
+static int open_filtered_status() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/self/status", O_RDONLY, 0);
+    if (src < 0) return -1;
+    int dst = (int) syscall(__NR_memfd_create, "s", 0);
+    if (dst < 0) { close(src); return -1; }
+    std::vector<char> buf;
+    char tmp[4096];
+    ssize_t n;
+    while ((n = read(src, tmp, sizeof(tmp))) > 0)
+        buf.insert(buf.end(), tmp, tmp + n);
+    close(src);
+    if (buf.empty()) { close(dst); return -1; }
+    std::string out;
+    size_t i = 0;
+    while (i < buf.size()) {
+        size_t nl = i;
+        while (nl < buf.size() && buf[nl] != '\n') nl++;
+        if (nl < buf.size()) nl++;
+        std::string line(buf.begin() + i, buf.begin() + nl);
+        if (strncmp(line.c_str(), "TracerPid:", 10) == 0) {
+            out += "TracerPid:\t0\n";
+        } else {
+            out += line;
+        }
+        i = nl;
+    }
+    size_t off = 0;
+    while (off < out.size()) {
+        ssize_t w = write(dst, out.c_str() + off, out.size() - off);
+        if (w <= 0) break;
+        off += (size_t) w;
+    }
+    lseek(dst, 0, SEEK_SET);
+    return dst;
+}
 static int (*orig_openat)(int, const char*, int, ...) = nullptr;
+static int (*orig_openat64)(int, const char*, int, ...) = nullptr;
 static int (*orig_open)(const char*, int, ...) = nullptr;
+static int (*orig_open64)(const char*, int, ...) = nullptr;
 static FILE* (*orig_fopen)(const char*, const char*) = nullptr;
 static FILE* (*orig_fopen64)(const char*, const char*) = nullptr;
+static DIR* (*orig_opendir)(const char*) = nullptr;
 static int (*orig_dl_iterate)(int (*)(struct dl_phdr_info*, size_t, void*), void*) = nullptr;
 static int hook_openat(int dirfd, const char* pathname, int flags, ...) {
     va_list ap; va_start(ap, flags);
     mode_t mode = va_arg(ap, mode_t);
     va_end(ap);
+    if (is_status_path(pathname)) {
+        int fd = open_filtered_status();
+        if (fd >= 0) return fd;
+    }
     if (is_maps_path(pathname)) {
         int fd = open_filtered_maps();
         if (fd >= 0) return fd;
@@ -2981,10 +2959,30 @@ static int hook_openat(int dirfd, const char* pathname, int flags, ...) {
     errno = ENOSYS;
     return -1;
 }
+static int hook_openat64(int dirfd, const char* pathname, int flags, ...) {
+    va_list ap; va_start(ap, flags);
+    mode_t mode = va_arg(ap, mode_t);
+    va_end(ap);
+    if (is_status_path(pathname)) {
+        int fd = open_filtered_status();
+        if (fd >= 0) return fd;
+    }
+    if (is_maps_path(pathname)) {
+        int fd = open_filtered_maps();
+        if (fd >= 0) return fd;
+    }
+    if (orig_openat64) return orig_openat64(dirfd, pathname, flags, mode);
+    errno = ENOSYS;
+    return -1;
+}
 static int hook_open(const char* pathname, int flags, ...) {
     va_list ap; va_start(ap, flags);
     mode_t mode = va_arg(ap, mode_t);
     va_end(ap);
+    if (is_status_path(pathname)) {
+        int fd = open_filtered_status();
+        if (fd >= 0) return fd;
+    }
     if (is_maps_path(pathname)) {
         int fd = open_filtered_maps();
         if (fd >= 0) return fd;
@@ -2993,7 +2991,31 @@ static int hook_open(const char* pathname, int flags, ...) {
     errno = ENOSYS;
     return -1;
 }
+static int hook_open64(const char* pathname, int flags, ...) {
+    va_list ap; va_start(ap, flags);
+    mode_t mode = va_arg(ap, mode_t);
+    va_end(ap);
+    if (is_status_path(pathname)) {
+        int fd = open_filtered_status();
+        if (fd >= 0) return fd;
+    }
+    if (is_maps_path(pathname)) {
+        int fd = open_filtered_maps();
+        if (fd >= 0) return fd;
+    }
+    if (orig_open64) return orig_open64(pathname, flags, mode);
+    errno = ENOSYS;
+    return -1;
+}
 static FILE* hook_fopen(const char* pathname, const char* mode) {
+    if (is_status_path(pathname)) {
+        int fd = open_filtered_status();
+        if (fd >= 0) {
+            FILE* f = fdopen(fd, mode);
+            if (f) return f;
+            close(fd);
+        }
+    }
     if (is_maps_path(pathname)) {
         int fd = open_filtered_maps();
         if (fd >= 0) {
@@ -3006,6 +3028,14 @@ static FILE* hook_fopen(const char* pathname, const char* mode) {
     return nullptr;
 }
 static FILE* hook_fopen64(const char* pathname, const char* mode) {
+    if (is_status_path(pathname)) {
+        int fd = open_filtered_status();
+        if (fd >= 0) {
+            FILE* f = fdopen(fd, mode);
+            if (f) return f;
+            close(fd);
+        }
+    }
     if (is_maps_path(pathname)) {
         int fd = open_filtered_maps();
         if (fd >= 0) {
@@ -3015,6 +3045,11 @@ static FILE* hook_fopen64(const char* pathname, const char* mode) {
         }
     }
     if (orig_fopen64) return orig_fopen64(pathname, mode);
+    return nullptr;
+}
+static DIR* hook_opendir(const char* pathname) {
+    if (is_map_files_dir(pathname)) return nullptr;
+    if (orig_opendir) return orig_opendir(pathname);
     return nullptr;
 }
 struct IterCtx {
@@ -3053,12 +3088,28 @@ extern "C" void stealth_hooks_install() {
             __android_log_print(ANDROID_LOG_INFO, TAG, "hooked openat");
         }
     }
+    p = dlsym(RTLD_DEFAULT, "openat64");
+    if (p) {
+        void* tr = nullptr;
+        if (install_hook(p, (void*) hook_openat64, &tr)) {
+            orig_openat64 = (int (*)(int, const char*, int, ...)) tr;
+            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked openat64");
+        }
+    }
     p = dlsym(RTLD_DEFAULT, "open");
     if (p) {
         void* tr = nullptr;
         if (install_hook(p, (void*) hook_open, &tr)) {
             orig_open = (int (*)(const char*, int, ...)) tr;
             __android_log_print(ANDROID_LOG_INFO, TAG, "hooked open");
+        }
+    }
+    p = dlsym(RTLD_DEFAULT, "open64");
+    if (p) {
+        void* tr = nullptr;
+        if (install_hook(p, (void*) hook_open64, &tr)) {
+            orig_open64 = (int (*)(const char*, int, ...)) tr;
+            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked open64");
         }
     }
     p = dlsym(RTLD_DEFAULT, "fopen");
@@ -3075,6 +3126,14 @@ extern "C" void stealth_hooks_install() {
         if (install_hook(p, (void*) hook_fopen64, &tr)) {
             orig_fopen64 = (FILE* (*)(const char*, const char*)) tr;
             __android_log_print(ANDROID_LOG_INFO, TAG, "hooked fopen64");
+        }
+    }
+    p = dlsym(RTLD_DEFAULT, "opendir");
+    if (p) {
+        void* tr = nullptr;
+        if (install_hook(p, (void*) hook_opendir, &tr)) {
+            orig_opendir = (DIR* (*)(const char*)) tr;
+            __android_log_print(ANDROID_LOG_INFO, TAG, "hooked opendir");
         }
     }
 }
