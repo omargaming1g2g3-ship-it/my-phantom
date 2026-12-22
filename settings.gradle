@@ -1,0 +1,13 @@
+pluginManagement {
+    repositories {
+        maven { url 'https://jitpack.io' }
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+rootProject.name = "phantom"
+include ':app'
+include ':Bcore'
+include ':black-reflection'
+include ':compiler'

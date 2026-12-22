@@ -1,0 +1,6 @@
+-keep class com.phantom.loader.** { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+-keep class top.niunaijun.blackbox.** { *; }
+-keep class com.blackbox.** { *; }
+-dontwarn top.niunaijun.blackbox.**
+-dontwarn com.blackbox.**
