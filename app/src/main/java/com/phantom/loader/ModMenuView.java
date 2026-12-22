@@ -175,7 +175,7 @@ public class ModMenuView extends LinearLayout {
         addToggle("esp_lines", "Snag lines");
         addToggle("esp_loot", "Loot ESP");
         addToggle("esp_vehicles", "Vehicles ESP");
-        addSeek("esp_max_dist", 50, 400, "Players dist (m)");
+        addSeek("esp_max_dist", 50, 800, "Players dist (m)");
         addSeek("esp_loot_dist", 50, 400, "Loot dist (m)");
         addSeek("esp_veh_dist", 50, 400, "Vehicles dist (m)");
         addDiagButton();
@@ -185,11 +185,13 @@ public class ModMenuView extends LinearLayout {
         addToggle("aim_head", "Target head");
         addToggle("aim_chest", "Target chest");
         addToggle("aim_players_only", "Players only (no bots)");
+        addSeek("aim_max_dist", 50, 400, "Aim max dist (m)");
         addSeek("aim_fov", 30, 180, "FOV°");
         addButton("Flip aim sign", 0xFF444444, v -> AgentBridge.flipAimSign());
     }
     private void buildMiscTab() {
         addToggle("radar", "Radar");
+        addSeek("radar_range", 50, 800, "Radar range (m)");
         addSeek("ipad_fov", 60, 120, "Camera FOV");
         addButton("Dump Offsets", 0xFF0066AA, v -> AgentBridge.dumpOffsets());
         addDiagButton();
@@ -249,7 +251,9 @@ public class ModMenuView extends LinearLayout {
                     if (finalKey.equals("esp_max_dist")) AgentBridge.setMaxDist(finalV);
                     if (finalKey.equals("esp_loot_dist")) AgentBridge.setLootDist(finalV);
                     if (finalKey.equals("esp_veh_dist")) AgentBridge.setVehDist(finalV);
+                    if (finalKey.equals("aim_max_dist")) AgentBridge.setAimMaxDist(finalV);
                     if (finalKey.equals("ipad_fov")) AgentBridge.setCameraFov(finalV);
+                    if (finalKey.equals("radar_range")) RadarView.forceInvalidate();
                 };
                 pendingSeeks.put(key, r);
                 seekHandler.postDelayed(r, SEEK_DEBOUNCE_MS);
