@@ -33,7 +33,7 @@ public final class EncryptedPrefs {
     }
     public static void setTargetPackage(String pkg) { sTargetPkg = pkg == null ? "default" : pkg; }
     public static void putBool(String key, boolean v) {
-        try { sPrefs.edit().putString(sTargetPkg + "." + key, enc(v ? "1" : "0")).apply(); };
+        try { sPrefs.edit().putString(sTargetPkg + "." + key, enc(v ? "1" : "0")).apply(); }
         catch (Exception e) { Log.e("prefs", "putBool", e); }
     }
     public static boolean getBool(String key, boolean def) {
