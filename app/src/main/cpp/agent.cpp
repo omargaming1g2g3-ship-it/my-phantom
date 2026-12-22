@@ -1,0 +1,422 @@
+#define _GNU_SOURCE
+#include <jni.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <dlfcn.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <sys/prctl.h>
+#include <time.h>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <cmath>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <android/log.h>
+#include "phantom_shm.h"
+#include "safe_mem.h"
+#define TAG "hwui_ext"
+#define OFFSETS_PATH "/data/data/com.phantom.loader/files/offsets.json"
+extern "C" {
+    uintptr_t ue_base();
+    void ue_set_base(uintptr_t);
+    void ue_set_globals(uint64_t, uint64_t, uint64_t);
+    bool ue_validate_globals();
+    uintptr_t ue_find_pc();
+    uintptr_t ue_find_pc_cached();
+    uintptr_t ue_cam_cached();
+    uintptr_t ue_camera_of(uintptr_t);
+    int ue_local_team(uintptr_t);
+    int ue_fill_players(const float*, const float*, float, int, int, int, float, PhantomPlayer*, int);
+    int ue_fill_loot(const float*, const float*, float, int, int, float, PhantomLoot*, int);
+    int ue_fill_vehicles(const float*, const float*, float, int, int, float, PhantomVehicle*, int);
+    bool phantom_dump_offsets(uint64_t*, uint64_t*, uint64_t*);
+    void stealth_hooks_install();
+}
+static PhantomShm g_shm_storage;
+static PhantomShm* const g_shm = &g_shm_storage;
+static volatile int   g_running     = 1;
+static volatile int   g_aim_enabled = 0;
+static volatile int   g_aim_target  = 0;
+static volatile float g_aim_fov     = 120.f;
+static volatile int   g_aim_sign    = 1;
+static volatile float g_loot_dist   = 200.f;
+static volatile float g_veh_dist    = 300.f;
+static uint64_t       g_aim_last_ms = 0;
+static uint64_t       g_aim_track_ms = 0;
+static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_state_client = -1;
+static char g_sock_ctl[32];
+static char g_sock_state[32];
+static uint64_t monotonic_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) ts.tv_nsec / 1000000ULL;
+}
+static float rd_f(uintptr_t a, float d = 0) {
+    float v = 0;
+    return phantom_safe_read(a, &v, 4) ? v : d;
+}
+static void build_sock_names() {
+    char buf[40] = {0};
+    FILE* f = fopen("/proc/sys/kernel/random/boot_id", "r");
+    if (f) { fgets(buf, sizeof(buf), f); fclose(f); }
+    unsigned h = 0;
+    for (char* p = buf; *p && *p != '-' && *p != '\n'; p++)
+        h = h * 31 + (unsigned char) *p;
+    snprintf(g_sock_ctl,   sizeof(g_sock_ctl),   "s%08x_c", h);
+    snprintf(g_sock_state, sizeof(g_sock_state), "s%08x_s", h);
+}
+static bool json_hex(const char* json, const char* key, uint64_t* out) {
+    const char* p = strstr(json, key);
+    if (!p) return false;
+    p = strchr(p, ':'); if (!p) return false;
+    p = strchr(p, '"'); if (!p) return false;
+    p++;
+    if (strncmp(p, "0x", 2) != 0) return false;
+    *out = strtoull(p, nullptr, 16);
+    return *out != 0;
+}
+static void xor_buf(uint8_t* buf, size_t n, uint8_t key) {
+    for (size_t i = 0; i < n; i++) buf[i] ^= key;
+}
+static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
+    FILE* f = fopen(OFFSETS_PATH, "rb");
+    if (!f) return false;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return false;
+    xor_buf((uint8_t*) buf, n, 0xA7);
+    buf[n] = 0;
+    bool ok_uw = json_hex(buf, "\"UWorld\"", uw);
+    bool ok_gn = json_hex(buf, "\"GNames\"", gn);
+    bool ok_go = json_hex(buf, "\"GUObject\"", go);
+    return ok_uw || ok_gn || ok_go;
+}
+static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf), "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
+        (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
+    if (n <= 0) return;
+    xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
+    FILE* f = fopen(OFFSETS_PATH, "wb");
+    if (!f) return;
+    fwrite(buf, 1, (size_t) n, f);
+    fclose(f);
+}
+static const struct { uint64_t uw, gn, go; } kKnown[] = {
+    { 0x10D1B788ULL, 0x89750B0ULL,  0xEB04D00ULL  },
+    { 0x10D1B788ULL, 0x75992D4ULL,  0x10259580ULL },
+};
+static void detect_offsets() {
+    for (const auto& s : kKnown) {
+        ue_set_globals(s.uw, s.gn, s.go);
+        if (ue_validate_globals()) {
+            __android_log_print(ANDROID_LOG_INFO, TAG,
+                "detected uw=0x%llx gn=0x%llx go=0x%llx",
+                (unsigned long long) s.uw, (unsigned long long) s.gn, (unsigned long long) s.go);
+            return;
+        }
+    }
+    __android_log_print(ANDROID_LOG_WARN, TAG, "no known offset set validated");
+}
+static void load_offsets() {
+    uint64_t uw = 0, gn = 0, go = 0;
+    if (read_offsets_file(&uw, &gn, &go)) {
+        ue_set_globals(uw, gn, go);
+        if (ue_validate_globals()) return;
+    }
+    if (!ue_base()) return;
+    detect_offsets();
+    if (ue_validate_globals()) return;
+    static int s_dumped = 0;
+    if (s_dumped) return;
+    s_dumped = 1;
+    uw = 0; gn = 0; go = 0;
+    if (phantom_dump_offsets(&uw, &gn, &go)) {
+        ue_set_globals(uw, gn, go);
+        write_offsets_file(uw, gn, go);
+        __android_log_print(ANDROID_LOG_INFO, TAG,
+            "auto-dumped uw=0x%llx gn=0x%llx go=0x%llx",
+            (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
+    }
+}
+static void aim_tick() {
+    if (g_aim_target < 0) return;
+    uint64_t now_ms = monotonic_ms();
+    int best = -1;
+    float bestAng = g_aim_fov;
+    float bestDX = 0, bestDY = 0;
+    for (int i = 0; i < g_shm->playerCount && i < MAX_PLAYERS; i++) {
+        auto& p = g_shm->players[i];
+        if (g_shm->aimPlayersOnly && p.isBot) continue;
+        float dX, dY;
+        if (g_aim_target == 0) {
+            dX = p.deltaX; dY = p.deltaY;
+        } else if (g_aim_target == 1) {
+            dX = p.chestDX; dY = p.chestDY;
+        } else {
+            float headAng  = sqrtf(p.deltaX  * p.deltaX  + p.deltaY  * p.deltaY);
+            float chestAng = sqrtf(p.chestDX * p.chestDX + p.chestDY * p.chestDY);
+            if (headAng < chestAng) { dX = p.deltaX;  dY = p.deltaY; }
+            else                    { dX = p.chestDX; dY = p.chestDY; }
+        }
+        float ang = sqrtf(dX * dX + dY * dY);
+        if (ang < bestAng) { bestAng = ang; best = i; bestDX = dX; bestDY = dY; }
+    }
+    if (best < 0) { g_aim_last_ms = 0; g_aim_track_ms = 0; return; }
+    if (g_aim_last_ms == 0 || now_ms - g_aim_last_ms > 80) {
+        g_aim_track_ms = now_ms;
+    }
+    g_aim_last_ms = now_ms;
+    if (now_ms - g_aim_track_ms > 400) return;
+    float deltaMag = sqrtf(bestDX * bestDX + bestDY * bestDY);
+    float k;
+    if      (deltaMag > 25.f) k = 0.18f;
+    else if (deltaMag > 8.f)  k = 0.12f;
+    else                      k = 0.06f;
+    k += (float) (rand() % 100) * 0.0004f;
+    uintptr_t cam = (uintptr_t) g_shm->cam;
+    float curPitch = rd_f(cam + 0x460ULL);
+    float curYaw   = rd_f(cam + 0x464ULL);
+    float ny = curYaw   + bestDX * (float) g_aim_sign * k;
+    float np = curPitch + bestDY * (float) g_aim_sign * k;
+    float sy = ny - curYaw, sp = np - curPitch;
+    if (fabsf(sy) > 3.f) ny = curYaw   + (sy > 0 ?  3.f : -3.f);
+    if (fabsf(sp) > 3.f) np = curPitch + (sp > 0 ?  3.f : -3.f);
+    phantom_safe_write(cam + 0x460ULL, &np, 4);
+    phantom_safe_write(cam + 0x464ULL, &ny, 4);
+}
+static void* thread_renamer(void*) {
+    static const char* names[] = {
+        "hwuiTask2", "GLThread", "Binder:2_1", "FinalizerDaemon",
+        "HeapTaskDaemon", "Signal Catcher", "perfetto_hprof", "RenderEngine"
+    };
+    const int n = (int) (sizeof(names) / sizeof(names[0]));
+    while (g_running) {
+        usleep(30 * 1000000);
+        int idx = rand() % n;
+        pthread_setname_np(pthread_self(), names[idx]);
+    }
+    return nullptr;
+}
+static void* hook_check_thread(void*) {
+    while (g_running) {
+        usleep(25 * 1000000);
+        void* p = dlsym(RTLD_DEFAULT, "openat");
+        if (p) {
+            uint32_t insn = *(uint32_t*) p;
+            if ((insn & 0x7C000000u) != 0x14000000u) {
+                __android_log_print(ANDROID_LOG_WARN, TAG, "hook openat missing");
+            }
+        }
+    }
+    return nullptr;
+}
+static void* socket_loop(void*);
+static void* main_loop(void*) {
+    pthread_setname_np(pthread_self(), "hwuiTask0");
+    usleep(2000000);
+    uint64_t last_fill_ms = 0;
+    bool socks_started = false;
+    while (g_running) {
+        uintptr_t base = ue_base();
+        if (!base) {
+            base = phantom_find_module("libUE4.so");
+            if (!base) { usleep(200000); continue; }
+            ue_set_base(base);
+            load_offsets();
+        }
+        if (!socks_started) {
+            socks_started = true;
+            pthread_t ts;
+            pthread_create(&ts, nullptr, socket_loop, nullptr);
+        }
+        __sync_fetch_and_add(&g_shm->seq, 1);
+        __sync_synchronize();
+        g_shm->attached   = 1;
+        g_shm->agentPid   = getpid();
+        g_shm->moduleBase = base;
+        uintptr_t pc  = ue_find_pc_cached();
+        uintptr_t cam = ue_cam_cached();
+        g_shm->pc = pc;
+        if (pc && cam) {
+            g_shm->cam = cam;
+            phantom_safe_read(cam + 0x454ULL, g_shm->camPos, 12);
+            phantom_safe_read(cam + 0x460ULL, g_shm->camRot, 12);
+            g_shm->fov       = rd_f(cam + 0x444ULL, 90.f);
+            g_shm->localTeam = ue_local_team(pc);
+        } else {
+            g_shm->cam = 0;
+        }
+        uint64_t now_ms = monotonic_ms();
+        if (cam && (now_ms - last_fill_ms >= 50)) {
+            last_fill_ms = now_ms;
+            int sw = g_shm->screenW > 0 ? g_shm->screenW : 1920;
+            int sh = g_shm->screenH > 0 ? g_shm->screenH : 1080;
+            float maxD = g_shm->maxDist > 10.f ? g_shm->maxDist : 400.f;
+            g_shm->playerCount  = ue_fill_players(g_shm->camPos, g_shm->camRot, g_shm->fov,
+                                                  sw, sh, g_shm->localTeam, maxD,
+                                                  g_shm->players, MAX_PLAYERS);
+            g_shm->lootCount    = ue_fill_loot(g_shm->camPos, g_shm->camRot, g_shm->fov,
+                                               sw, sh, g_loot_dist, g_shm->loot, MAX_LOOT);
+            g_shm->vehicleCount = ue_fill_vehicles(g_shm->camPos, g_shm->camRot, g_shm->fov,
+                                                   sw, sh, g_veh_dist, g_shm->vehicles, MAX_VEH);
+        }
+        if (!cam) {
+            g_shm->playerCount  = 0;
+            g_shm->lootCount    = 0;
+            g_shm->vehicleCount = 0;
+        }
+        snprintf(g_shm->stage, sizeof(g_shm->stage), "%s",
+                 pc ? (cam ? "ok" : "no-cam") : "no-pc");
+        __sync_synchronize();
+        __sync_fetch_and_add(&g_shm->seq, 1);
+        pthread_mutex_lock(&g_state_mutex);
+        int fd = g_state_client;
+        if (fd >= 0) {
+            ssize_t n = send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                close(fd);
+                g_state_client = -1;
+            }
+        }
+        pthread_mutex_unlock(&g_state_mutex);
+        if (g_aim_enabled && cam && g_shm->playerCount > 0) aim_tick();
+        usleep(16000 + (rand() & 0x1FFF));
+    }
+    return nullptr;
+}
+static void apply_command(int32_t cmd, float val) {
+    switch (cmd) {
+        case 1:  g_aim_enabled = (val > 0.5f) ? 1 : 0; break;
+        case 2:  g_aim_enabled = 0; break;
+        case 3:  g_aim_fov = (val > 1.f && val < 360.f) ? val : 120.f; break;
+        case 4:  if (val > 10.f && val < 1000.f) g_shm->maxDist = val; break;
+        case 5:  g_aim_sign = -g_aim_sign; break;
+        case 6: {
+            uint64_t uw = 0, gn = 0, go = 0;
+            if (phantom_dump_offsets(&uw, &gn, &go)) {
+                ue_set_globals(uw, gn, go);
+                write_offsets_file(uw, gn, go);
+                snprintf(g_shm->stage, sizeof(g_shm->stage), "dumped");
+            } else {
+                snprintf(g_shm->stage, sizeof(g_shm->stage), "dump-failed");
+            }
+            break;
+        }
+        case 7: {
+            uintptr_t cam = (uintptr_t) g_shm->cam;
+            if (cam) phantom_safe_write(cam + 0x444ULL, &val, 4);
+            break;
+        }
+        case 8:  if (val > 100.f && val < 10000.f) g_shm->screenW = (int) val; break;
+        case 9:  if (val > 100.f && val < 10000.f) g_shm->screenH = (int) val; break;
+        case 10: {
+            int t = (int) val;
+            if (t < -1) t = -1;
+            if (t > 2) t = 2;
+            g_aim_target = t;
+            break;
+        }
+        case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
+        case 12: if (val > 10.f && val < 1000.f) g_loot_dist = val; break;
+        case 13: if (val > 10.f && val < 1000.f) g_veh_dist = val; break;
+    }
+}
+static int bind_unix(const char* name) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    a.sun_path[0] = '\0';
+    strcpy(a.sun_path + 1, name);
+    socklen_t len = offsetof(struct sockaddr_un, sun_path) + 1 + strlen(name);
+    if (bind(fd, (struct sockaddr*) &a, len) < 0) { close(fd); return -1; }
+    listen(fd, 4);
+    return fd;
+}
+static void* ctl_worker(void* arg) {
+    int c = (int) (intptr_t) arg;
+    while (g_running) {
+        int32_t cmd = 0; float val = 0;
+        if (read(c, &cmd, 4) != 4) break;
+        if (read(c, &val, 4) != 4) break;
+        apply_command(cmd, val);
+    }
+    close(c);
+    return nullptr;
+}
+static void* socket_loop(void*) {
+    pthread_setname_np(pthread_self(), "hwuiTask1");
+    int ctl = bind_unix(g_sock_ctl);
+    int st  = bind_unix(g_sock_state);
+    if (ctl < 0 || st < 0) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "bind failed ctl=%d st=%d", ctl, st);
+        close(ctl); close(st);
+        return nullptr;
+    }
+    int maxfd = ctl > st ? ctl : st;
+    while (g_running) {
+        fd_set rf;
+        FD_ZERO(&rf);
+        FD_SET(ctl, &rf);
+        FD_SET(st, &rf);
+        struct timeval tv{ 0, 200000 };
+        if (select(maxfd + 1, &rf, nullptr, nullptr, &tv) <= 0) continue;
+        if (FD_ISSET(ctl, &rf)) {
+            int c = accept(ctl, nullptr, nullptr);
+            if (c >= 0) {
+                pthread_t t;
+                if (pthread_create(&t, nullptr, ctl_worker, (void*) (intptr_t) c) == 0)
+                    pthread_detach(t);
+                else
+                    close(c);
+            }
+        }
+        if (FD_ISSET(st, &rf)) {
+            int c = accept(st, nullptr, nullptr);
+            if (c >= 0) {
+                pthread_mutex_lock(&g_state_mutex);
+                if (g_state_client >= 0) close(g_state_client);
+                g_state_client = c;
+                pthread_mutex_unlock(&g_state_mutex);
+            }
+        }
+    }
+    close(ctl);
+    close(st);
+    return nullptr;
+}
+__attribute__((constructor))
+static void agent_ctor() {
+    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    prctl(PR_SET_NAME, "hwuiTask", 0, 0, 0);
+    build_sock_names();
+    memset(g_shm, 0, sizeof(PhantomShm));
+    g_shm->magic    = PHANTOM_SHM_MAGIC;
+    g_shm->agentPid = getpid();
+    g_shm->screenW  = 1920;
+    g_shm->screenH  = 1080;
+    g_shm->maxDist  = 400.f;
+    phantom_install_guard();
+    stealth_hooks_install();
+    load_offsets();
+    pthread_t t1;
+    pthread_create(&t1, nullptr, main_loop, nullptr);
+    pthread_t t2;
+    pthread_create(&t2, nullptr, thread_renamer, nullptr);
+    pthread_t t3;
+    pthread_create(&t3, nullptr, hook_check_thread, nullptr);
+    pthread_setname_np(t3, "perfetto_hprof");
+}
+extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
+    return JNI_VERSION_1_6;
+}
