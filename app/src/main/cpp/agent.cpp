@@ -283,7 +283,12 @@ static void* main_loop(void*) {
         int fd = g_state_client;
         if (fd >= 0) {
             ssize_t n = send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            if (n < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    close(fd);
+                    g_state_client = -1;
+                }
+            } else if (n != (ssize_t) sizeof(PhantomShm)) {
                 close(fd);
                 g_state_client = -1;
             }
