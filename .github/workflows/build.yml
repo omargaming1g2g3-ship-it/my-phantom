@@ -55,10 +55,8 @@ jobs:
       - name: Install build-tools
         run: sdkmanager "build-tools;34.0.0" "build-tools;35.0.0"
 
-      - name: Run create_files.sh
+      - name: Patch module Gradle files
         run: |
-          chmod +x create_files.sh
-          ./create_files.sh
           if [ -f black-reflection/build.gradle.kts ]; then
             sed -i 's/rootProject\.ext\.compileSdkVersion/rootProject.extra["compileSdkVersion"] as Int/' black-reflection/build.gradle.kts
             sed -i 's/rootProject\.ext\.minSdk/rootProject.extra["minSdk"] as Int/' black-reflection/build.gradle.kts
@@ -109,7 +107,7 @@ jobs:
         with:
           name: phantom-release-apk
           path: app/build/outputs/apk/release/app-release-signed.apk
-          if-no-files-found: error
+          if-no-found: error
 
       - name: Upload failure logs
         if: failure()
