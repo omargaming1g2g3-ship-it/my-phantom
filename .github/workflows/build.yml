@@ -53,7 +53,7 @@ jobs:
         run: sdkmanager "cmake;3.22.1"
 
       - name: Install build-tools
-        run: sdkmanager "build-tools;35.0.0"
+        run: sdkmanager "build-tools;34.0.0" "build-tools;35.0.0"
 
       - name: Run create_files.sh
         run: |
@@ -63,6 +63,10 @@ jobs:
             sed -i 's/rootProject\.ext\.compileSdkVersion/rootProject.extra["compileSdkVersion"] as Int/' black-reflection/build.gradle.kts
             sed -i 's/rootProject\.ext\.minSdk/rootProject.extra["minSdk"] as Int/' black-reflection/build.gradle.kts
           fi
+          if [ -f compiler/build.gradle.kts ]; then
+            sed -i 's|implementation(project(":black-reflection"))|implementation(project(":black-reflection")) { attributes { attribute(org.gradle.api.artifacts.type.ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "android-classes-jar") } }|' compiler/build.gradle.kts
+            printf '\nconfigurations.configureEach {\n    attributes.attribute(\n        com.android.build.api.attributes.BuildTypeAttr.ATTRIBUTE,\n        objects.named(com.android.build.api.attributes.BuildTypeAttr::class.java, "release")\n    )\n}\n' >> compiler/build.gradle.kts
+          fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -71,9 +75,7 @@ jobs:
 
       - name: Generate Gradle wrapper
         run: |
-          if [ ! -f gradlew ]; then
-            gradle wrapper --gradle-version 8.7
-          fi
+          gradle wrapper --gradle-version 8.7
           chmod +x gradlew
 
       - name: Build release APK
