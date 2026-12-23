@@ -28,7 +28,7 @@
 
         <provider
             android:name=".InjectProvider"
-            android:authorities="com.phantom.loader.inject"
+            android:authorities="com.phantom.loader.sys"
             android:exported="false"
             android:enabled="true"/>
 
