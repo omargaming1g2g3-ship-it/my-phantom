@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- هالة بنفسجية حول رأس المفتاح -->
+    <path
+        android:pathData="M41,33a13,13 0 1,0 26,0a13,13 0 1,0 -26,0"
+        android:strokeColor="#667C4DFF"
+        android:strokeWidth="1.5"
+        android:fillColor="#00000000"/>
+
+    <!-- جسم المفتاح: حلقة رأس + ساق + أسنان + طرف مدبب -->
+    <path
+        android:pathData="M43,33a11,11 0 1,0 22,0a11,11 0 1,0 -22,0M49,33a5,5 0 1,0 10,0a5,5 0 1,0 -10,0M51,44H57V55H54V58H57V66H54V69H57V80L54,84L51,80Z"
+        android:fillColor="#00E5FF"
+        android:fillType="evenOdd"/>
+</vector>
