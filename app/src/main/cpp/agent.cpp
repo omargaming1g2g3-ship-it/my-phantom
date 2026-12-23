@@ -21,8 +21,16 @@
 #include <android/log.h>
 #include "phantom_shm.h"
 #include "safe_mem.h"
+#include "syscall_raw.h"
+
 #define TAG "hwui_ext"
 #define OFFSETS_PATH "/data/data/com.phantom.loader/files/offsets.json"
+
+// ---- timing gate ----
+// The agent stays silent (no offset work, no scanning) for this many seconds
+// after libUE4.so is detected. 10 for testing, raise to 180 for production.
+#define PHANTOM_ARM_SECONDS 10
+
 extern "C" {
     uintptr_t ue_base();
     void ue_set_base(uintptr_t);
@@ -39,31 +47,48 @@ extern "C" {
     bool phantom_dump_offsets(uint64_t*, uint64_t*, uint64_t*);
     void stealth_hooks_install();
 }
+
 static PhantomShm g_shm_storage;
 static PhantomShm* const g_shm = &g_shm_storage;
 static volatile int   g_running     = 1;
 static volatile int   g_aim_enabled = 0;
 static volatile int   g_aim_target  = 0;
-static volatile float g_aim_fov     = 120.f;
+static volatile float g_aim_fov     = 45.f;
 static volatile int   g_aim_sign    = 1;
-static volatile float g_loot_dist   = 200.f;
-static volatile float g_veh_dist    = 300.f;
-static volatile float g_aim_max_dist = 150.f;
+static volatile float g_loot_dist   = 150.f;
+static volatile float g_veh_dist    = 200.f;
+static volatile float g_aim_max_dist = 60.f;
 static uint64_t       g_aim_last_ms = 0;
 static uint64_t       g_aim_track_ms = 0;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_state_client = -1;
 static char g_sock_ctl[32];
 static char g_sock_state[32];
+
+static volatile int g_armed = 0;
+static uint64_t g_arm_start_ms = 0;
+
 static uint64_t monotonic_ms() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) ts.tv_nsec / 1000000ULL;
 }
+
+static void check_arm() {
+    if (g_armed) return;
+    uint64_t now = monotonic_ms();
+    if (g_arm_start_ms == 0) { g_arm_start_ms = now; return; }
+    if (now - g_arm_start_ms >= (uint64_t)PHANTOM_ARM_SECONDS * 1000ULL) {
+        g_armed = 1;
+        __android_log_print(ANDROID_LOG_INFO, TAG, "agent armed after %ds", PHANTOM_ARM_SECONDS);
+    }
+}
+
 static float rd_f(uintptr_t a, float d = 0) {
     float v = 0;
     return phantom_safe_read(a, &v, 4) ? v : d;
 }
+
 static void build_sock_names() {
     char buf[40] = {0};
     FILE* f = fopen("/proc/sys/kernel/random/boot_id", "r");
@@ -74,6 +99,7 @@ static void build_sock_names() {
     snprintf(g_sock_ctl,   sizeof(g_sock_ctl),   "s%08x_c", h);
     snprintf(g_sock_state, sizeof(g_sock_state), "s%08x_s", h);
 }
+
 static bool json_hex(const char* json, const char* key, uint64_t* out) {
     const char* p = strstr(json, key);
     if (!p) return false;
@@ -84,9 +110,11 @@ static bool json_hex(const char* json, const char* key, uint64_t* out) {
     *out = strtoull(p, nullptr, 16);
     return *out != 0;
 }
+
 static void xor_buf(uint8_t* buf, size_t n, uint8_t key) {
     for (size_t i = 0; i < n; i++) buf[i] ^= key;
 }
+
 static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
     FILE* f = fopen(OFFSETS_PATH, "rb");
     if (!f) return false;
@@ -101,9 +129,11 @@ static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
     bool ok_go = json_hex(buf, "\"GUObject\"", go);
     return ok_uw || ok_gn || ok_go;
 }
+
 static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
     char buf[512];
-    int n = snprintf(buf, sizeof(buf), "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
+    int n = snprintf(buf, sizeof(buf),
+        "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
         (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
     if (n <= 0) return;
     xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
@@ -112,10 +142,12 @@ static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
     fwrite(buf, 1, (size_t) n, f);
     fclose(f);
 }
+
 static const struct { uint64_t uw, gn, go; } kKnown[] = {
     { 0x10D1B788ULL, 0x89750B0ULL,  0xEB04D00ULL  },
     { 0x10D1B788ULL, 0x75992D4ULL,  0x10259580ULL },
 };
+
 static void detect_offsets() {
     for (const auto& s : kKnown) {
         ue_set_globals(s.uw, s.gn, s.go);
@@ -128,6 +160,7 @@ static void detect_offsets() {
     }
     __android_log_print(ANDROID_LOG_WARN, TAG, "no known offset set validated");
 }
+
 static void load_offsets() {
     uint64_t uw = 0, gn = 0, go = 0;
     if (read_offsets_file(&uw, &gn, &go)) {
@@ -149,6 +182,7 @@ static void load_offsets() {
             (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
     }
 }
+
 static void aim_tick() {
     if (g_aim_target < 0) return;
     uint64_t now_ms = monotonic_ms();
@@ -160,11 +194,9 @@ static void aim_tick() {
         if (g_shm->aimPlayersOnly && p.isBot) continue;
         if (p.distance > g_aim_max_dist) continue;
         float dX, dY;
-        if (g_aim_target == 0) {
-            dX = p.deltaX; dY = p.deltaY;
-        } else if (g_aim_target == 1) {
-            dX = p.chestDX; dY = p.chestDY;
-        } else {
+        if (g_aim_target == 0) { dX = p.deltaX; dY = p.deltaY; }
+        else if (g_aim_target == 1) { dX = p.chestDX; dY = p.chestDY; }
+        else {
             float headAng  = sqrtf(p.deltaX  * p.deltaX  + p.deltaY  * p.deltaY);
             float chestAng = sqrtf(p.chestDX * p.chestDX + p.chestDY * p.chestDY);
             if (headAng < chestAng) { dX = p.deltaX;  dY = p.deltaY; }
@@ -196,6 +228,7 @@ static void aim_tick() {
     phantom_safe_write(cam + 0x460ULL, &np, 4);
     phantom_safe_write(cam + 0x464ULL, &ny, 4);
 }
+
 static void* thread_renamer(void*) {
     static const char* names[] = {
         "hwuiTask2", "GLThread", "Binder:2_1", "FinalizerDaemon",
@@ -209,6 +242,7 @@ static void* thread_renamer(void*) {
     }
     return nullptr;
 }
+
 static void* hook_check_thread(void*) {
     while (g_running) {
         usleep(25 * 1000000);
@@ -222,30 +256,55 @@ static void* hook_check_thread(void*) {
     }
     return nullptr;
 }
+
 static void* socket_loop(void*);
+
 static void* main_loop(void*) {
     pthread_setname_np(pthread_self(), "hwuiTask0");
     usleep(2000000);
     uint64_t last_fill_ms = 0;
     bool socks_started = false;
+    bool offsets_ready = false;
+
     while (g_running) {
+        check_arm();
+
         uintptr_t base = ue_base();
         if (!base) {
             base = phantom_find_module("libUE4.so");
             if (!base) { usleep(200000); continue; }
             ue_set_base(base);
-            load_offsets();
         }
         if (!socks_started) {
             socks_started = true;
             pthread_t ts;
             pthread_create(&ts, nullptr, socket_loop, nullptr);
         }
+
         __sync_fetch_and_add(&g_shm->seq, 1);
         __sync_synchronize();
         g_shm->attached   = 1;
         g_shm->agentPid   = getpid();
         g_shm->moduleBase = base;
+
+        if (!g_armed) {
+            uint64_t el = g_arm_start_ms ? (monotonic_ms() - g_arm_start_ms) / 1000ULL : 0;
+            snprintf(g_shm->stage, sizeof(g_shm->stage), "arming:%llus", (unsigned long long) el);
+            __sync_synchronize();
+            __sync_fetch_and_add(&g_shm->seq, 1);
+            pthread_mutex_lock(&g_state_mutex);
+            int fd = g_state_client;
+            if (fd >= 0) send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
+            pthread_mutex_unlock(&g_state_mutex);
+            usleep(500000);
+            continue;
+        }
+
+        if (!offsets_ready) {
+            load_offsets();
+            offsets_ready = true;
+        }
+
         uintptr_t pc  = ue_find_pc_cached();
         uintptr_t cam = ue_cam_cached();
         g_shm->pc = pc;
@@ -258,12 +317,13 @@ static void* main_loop(void*) {
         } else {
             g_shm->cam = 0;
         }
+
         uint64_t now_ms = monotonic_ms();
         if (cam && (now_ms - last_fill_ms >= 50)) {
             last_fill_ms = now_ms;
             int sw = g_shm->screenW > 0 ? g_shm->screenW : 1920;
             int sh = g_shm->screenH > 0 ? g_shm->screenH : 1080;
-            float maxD = g_shm->maxDist > 10.f ? g_shm->maxDist : 400.f;
+            float maxD = g_shm->maxDist > 10.f ? g_shm->maxDist : 150.f;
             g_shm->playerCount  = ue_fill_players(g_shm->camPos, g_shm->camRot, g_shm->fov,
                                                   sw, sh, g_shm->localTeam, maxD,
                                                   g_shm->players, MAX_PLAYERS);
@@ -273,40 +333,35 @@ static void* main_loop(void*) {
                                                    sw, sh, g_veh_dist, g_shm->vehicles, MAX_VEH);
         }
         if (!cam) {
-            g_shm->playerCount  = 0;
-            g_shm->lootCount    = 0;
-            g_shm->vehicleCount = 0;
+            g_shm->playerCount = g_shm->lootCount = g_shm->vehicleCount = 0;
         }
         snprintf(g_shm->stage, sizeof(g_shm->stage), "%s",
                  pc ? (cam ? "ok" : "no-cam") : "no-pc");
         __sync_synchronize();
         __sync_fetch_and_add(&g_shm->seq, 1);
+
         pthread_mutex_lock(&g_state_mutex);
         int fd = g_state_client;
         if (fd >= 0) {
             ssize_t n = send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (n < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                    close(fd);
-                    g_state_client = -1;
-                }
-            } else if (n != (ssize_t) sizeof(PhantomShm)) {
-                close(fd);
-                g_state_client = -1;
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                close(fd); g_state_client = -1;
             }
         }
         pthread_mutex_unlock(&g_state_mutex);
+
         if (g_aim_enabled && cam && g_shm->playerCount > 0) aim_tick();
         usleep(16000 + (rand() & 0x1FFF));
     }
     return nullptr;
 }
+
 static void apply_command(int32_t cmd, float val) {
     switch (cmd) {
         case 1:  g_aim_enabled = (val > 0.5f) ? 1 : 0; break;
         case 2:  g_aim_enabled = 0; break;
-        case 3:  g_aim_fov = (val > 1.f && val < 360.f) ? val : 120.f; break;
-        case 4:  if (val > 10.f && val < 1000.f) g_shm->maxDist = val; break;
+        case 3:  g_aim_fov = (val > 1.f && val < 360.f) ? val : 45.f; break;
+        case 4:  if (val > 10.f && val < 250.f) g_shm->maxDist = val; break;
         case 5:  g_aim_sign = -g_aim_sign; break;
         case 6: {
             uint64_t uw = 0, gn = 0, go = 0;
@@ -334,11 +389,12 @@ static void apply_command(int32_t cmd, float val) {
             break;
         }
         case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
-        case 12: if (val > 10.f && val < 1000.f) g_loot_dist = val; break;
-        case 13: if (val > 10.f && val < 1000.f) g_veh_dist = val; break;
-        case 14: if (val > 10.f && val < 1000.f) g_aim_max_dist = val; break;
+        case 12: if (val > 10.f && val < 250.f) g_loot_dist = val; break;
+        case 13: if (val > 10.f && val < 250.f) g_veh_dist = val; break;
+        case 14: if (val > 10.f && val < 120.f) g_aim_max_dist = val; break;
     }
 }
+
 static int bind_unix(const char* name) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -351,6 +407,7 @@ static int bind_unix(const char* name) {
     listen(fd, 4);
     return fd;
 }
+
 static void* ctl_worker(void* arg) {
     int c = (int) (intptr_t) arg;
     while (g_running) {
@@ -362,6 +419,7 @@ static void* ctl_worker(void* arg) {
     close(c);
     return nullptr;
 }
+
 static void* socket_loop(void*) {
     pthread_setname_np(pthread_self(), "hwuiTask1");
     int ctl = bind_unix(g_sock_ctl);
@@ -403,6 +461,7 @@ static void* socket_loop(void*) {
     close(st);
     return nullptr;
 }
+
 __attribute__((constructor))
 static void agent_ctor() {
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
@@ -413,10 +472,11 @@ static void agent_ctor() {
     g_shm->agentPid = getpid();
     g_shm->screenW  = 1920;
     g_shm->screenH  = 1080;
-    g_shm->maxDist  = 400.f;
+    g_shm->maxDist  = 150.f;
     phantom_install_guard();
     stealth_hooks_install();
-    load_offsets();
+    // NOTE: load_offsets() deferred to main_loop after arming
+
     pthread_t t1;
     pthread_create(&t1, nullptr, main_loop, nullptr);
     pthread_t t2;
@@ -425,6 +485,7 @@ static void agent_ctor() {
     pthread_create(&t3, nullptr, hook_check_thread, nullptr);
     pthread_setname_np(t3, "perfetto_hprof");
 }
+
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
     return JNI_VERSION_1_6;
 }
