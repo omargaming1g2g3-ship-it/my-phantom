@@ -85,6 +85,21 @@ public class ModMenuView extends LinearLayout {
         return (int)(v * d + 0.5f);
     }
 
+    // behavioral defaults — safer against pattern detection
+    private boolean defaultFor(String key) {
+        switch (key) {
+            case "aim_chest":
+            case "aim_enabled":
+            case "esp_players":
+            case "esp_box":
+            case "esp_name":
+            case "esp_health":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public ModMenuView(Context ctx) {
         super(ctx);
         this.d = ctx.getResources().getDisplayMetrics().density;
@@ -302,7 +317,7 @@ public class ModMenuView extends LinearLayout {
         row.addView(left, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         NeonToggle tg = new NeonToggle(getContext());
-        tg.setChecked(LiveState.getBool(key, false));
+        tg.setChecked(LiveState.getBool(key, defaultFor(key)));
         tg.setOnChangeListener(on -> {
             LiveState.setBool(key, on);
             applyFeature(key, on);
@@ -416,9 +431,9 @@ public class ModMenuView extends LinearLayout {
         addToggle("esp_vehicles", "Vehicles ESP",      "Cars, bikes, boats");
 
         section("Ranges");
-        addSeek("esp_max_dist",  50, 800, 400, "Players distance (m)");
-        addSeek("esp_loot_dist", 50, 400, 200, "Loot distance (m)");
-        addSeek("esp_veh_dist",  50, 400, 300, "Vehicle distance (m)");
+        addSeek("esp_max_dist",  50, 250, 150, "Players distance (m)");
+        addSeek("esp_loot_dist", 50, 250, 150, "Loot distance (m)");
+        addSeek("esp_veh_dist",  50, 250, 200, "Vehicle distance (m)");
     }
 
     private void buildAim() {
@@ -429,8 +444,8 @@ public class ModMenuView extends LinearLayout {
         addToggle("aim_players_only", "Players only",      "Skip bots");
 
         section("Tuning");
-        addSeek("aim_max_dist", 50, 400, 150, "Aim max distance (m)");
-        addSeek("aim_fov",      30, 180, 120, "FOV °");
+        addSeek("aim_max_dist", 30, 120, 60, "Aim max distance (m)");
+        addSeek("aim_fov",      30, 120, 45, "FOV °");
 
         section("Calibration");
         addAction("Flip aim sign", 0xFF1A1F2E, v -> AgentBridge.flipAimSign());
@@ -439,7 +454,7 @@ public class ModMenuView extends LinearLayout {
     private void buildMisc() {
         section("Radar");
         addToggle("radar", "Radar", "Top-right mini-map");
-        addSeek("radar_range", 50, 800, 400, "Radar range (m)");
+        addSeek("radar_range", 50, 500, 250, "Radar range (m)");
 
         section("Camera");
         addSeek("ipad_fov", 60, 120, 90, "Camera FOV");
@@ -453,7 +468,7 @@ public class ModMenuView extends LinearLayout {
         if (key.equals("aim_players_only")) AgentBridge.setAimPlayersOnly(on);
         if (key.equals("aim_head") || key.equals("aim_chest")) {
             boolean head = LiveState.getBool("aim_head", true);
-            boolean chest = LiveState.getBool("aim_chest", false);
+            boolean chest = LiveState.getBool("aim_chest", true);
             int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
             AgentBridge.setAimTarget(tgt);
         }
