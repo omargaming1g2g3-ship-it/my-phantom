@@ -17,20 +17,58 @@ jobs:
       - name: Extract modules
         run: |
           for name in Bcore black-reflection compiler; do
-            if [ -f "${name}.zip" ]; then
-              echo ">>> extracting ${name}.zip"
-              mkdir -p "${name}"
-              unzip -q -o "${name}.zip" -d "${name}"
-              if [ ! -f "${name}/build.gradle" ] && [ ! -f "${name}/build.gradle.kts" ]; then
-                FIRST=$(ls -d "${name}"/*/ 2>/dev/null | head -1)
-                if [ -n "$FIRST" ] && { [ -f "${FIRST}build.gradle" ] || [ -f "${FIRST}build.gradle.kts" ]; }; then
-                  echo ">>> flattening ${FIRST}"
-                  mv "${FIRST}"* "${name}/"
-                  rmdir "${FIRST}" 2>/dev/null || true
-                fi
+            if [ ! -f "${name}.zip" ]; then
+              echo ">>> ${name}.zip not found, using existing ${name}/ folder"
+              continue
+            fi
+
+            echo ">>> extracting ${name}.zip"
+            rm -rf "${name}"
+            mkdir -p "${name}"
+            unzip -q -o "${name}.zip" -d "${name}"
+
+            if [ -f "${name}/build.gradle" ] || [ -f "${name}/build.gradle.kts" ]; then
+              echo ">>> ${name}: build file already at root"
+            else
+              SELECTED=""
+              while IFS= read -r gf; do
+                [ -z "$gf" ] && continue
+                d="$(dirname "$gf")"
+                base="$(basename "$d" | tr '[:upper:]' '[:lower:]')"
+                mod="$(echo "$name" | tr '[:upper:]' '[:lower:]')"
+                case "$base" in
+                  "$mod"|"$mod"-*) SELECTED="$d"; break ;;
+                esac
+              done < <(find "${name}" -maxdepth 4 -type f \( -name 'build.gradle' -o -name 'build.gradle.kts' \) 2>/dev/null)
+
+              if [ -z "$SELECTED" ]; then
+                while IFS= read -r gf; do
+                  [ -z "$gf" ] && continue
+                  d="$(dirname "$gf")"
+                  if [ -d "$d/app" ] || [ -d "$d/Bcore" ] || [ -f "$d/settings.gradle" ] || [ -f "$d/settings.gradle.kts" ]; then
+                    continue
+                  fi
+                  SELECTED="$d"
+                  break
+                done < <(find "${name}" -maxdepth 4 -type f \( -name 'build.gradle' -o -name 'build.gradle.kts' \) -printf '%d\t%p\n' 2>/dev/null | sort -n | cut -f2)
+              fi
+
+              if [ -n "$SELECTED" ] && [ "$SELECTED" != "${name}" ]; then
+                echo ">>> ${name}: flattening ${SELECTED} -> ${name}"
+                find "${SELECTED}" -mindepth 1 -maxdepth 1 -exec mv {} "${name}/" \;
+                find "${name}" -mindepth 1 -type d -empty -delete 2>/dev/null || true
               fi
             fi
+
+            if [ ! -f "${name}/build.gradle" ] && [ ! -f "${name}/build.gradle.kts" ]; then
+              echo ">>> ERROR: ${name} has no build.gradle(.kts) after extraction"
+              find "${name}" -maxdepth 3 -print
+              exit 1
+            fi
+            echo ">>> OK: ${name} -> $(ls ${name}/build.gradle* 2>/dev/null | head -1)"
           done
+
+          echo "=== root ==="
           ls -la
 
       - name: Set up JDK 21
@@ -57,10 +95,13 @@ jobs:
 
       - name: Patch module Gradle files
         run: |
-          if [ -f black-reflection/build.gradle.kts ]; then
-            sed -i 's/rootProject\.ext\.compileSdkVersion/rootProject.extra["compileSdkVersion"] as Int/' black-reflection/build.gradle.kts
-            sed -i 's/rootProject\.ext\.minSdk/rootProject.extra["minSdk"] as Int/' black-reflection/build.gradle.kts
-          fi
+          for f in black-reflection/build.gradle.kts compiler/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              sed -i 's/rootProject\.ext\.compileSdkVersion/rootProject.extra["compileSdkVersion"] as Int/' "$f"
+              sed -i 's/rootProject\.ext\.minSdkVersion/rootProject.extra["minSdkVersion"] as Int/' "$f"
+              sed -i 's/rootProject\.ext\.minSdk\b/rootProject.extra["minSdk"] as Int/' "$f"
+            fi
+          done
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
