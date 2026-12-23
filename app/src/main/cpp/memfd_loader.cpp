@@ -1,4 +1,7 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
+
 #include <unistd.h>
 #include <dlfcn.h>
 #include <cstdio>
@@ -10,7 +13,7 @@
 
 #define TAG "mfd"
 
-// fixed key — matches the Python encryption in the build workflow
+// fixed key — must match the Python encryption in .github/workflows/build.yml
 static uint64_t derive_key() {
     return 0x4F2A9C1E5B8D7F33ULL;
 }
@@ -57,7 +60,7 @@ extern "C" void* phantom_dlopen_mem(const uint8_t* enc, size_t sz, const char* n
     char path[64];
     snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
     void* h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    raw_syscall1(RS_CLOSE, fd);  // close after dlopen — mapping remains alive
+    raw_syscall1(RS_CLOSE, fd);
     if (!h) {
         __android_log_print(ANDROID_LOG_ERROR, TAG, "dlopen failed: %s", dlerror());
     }
