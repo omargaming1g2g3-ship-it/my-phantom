@@ -1,12 +1,16 @@
 package com.phantom.loader;
+
 import android.app.Application;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import java.util.ArrayList;
 import java.util.List;
+
 public class PhantomApp extends Application {
-    @Override protected void attachBaseContext(Context base) {
+
+    @Override
+    protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
         try {
             Object core = top.niunaijun.blackbox.BlackBoxCore.get();
@@ -46,15 +50,20 @@ public class PhantomApp extends Application {
             }
         } catch (Throwable ignored) {}
     }
-    @Override public void onCreate() {
+
+    @Override
+    public void onCreate() {
         super.onCreate();
-        try { top.niunaijun.blackbox.BlackBoxCore.get().doCreate(); } catch (Throwable ignored) {}
+        try {
+            top.niunaijun.blackbox.BlackBoxCore.get().doCreate();
+        } catch (Throwable ignored) {}
         NativeGuard.init();
         Stealth.harden(this);
         EncryptedPrefs.init(this);
         Offsets.init(this);
-        if (isGuestProcessStatic(this)) AgentLoader.load(this);
+        // agent load is deferred to InjectProvider (waits for libUE4.so + jitter)
     }
+
     public static boolean isGuestProcessStatic(Context ctx) {
         String pkg = ctx.getPackageName();
         String n = currentProcessNameStatic();
@@ -71,6 +80,7 @@ public class PhantomApp extends Application {
         } catch (Throwable ignored) {}
         return false;
     }
+
     private static String currentProcessNameStatic() {
         try (java.io.BufferedReader r = new java.io.BufferedReader(
                 new java.io.InputStreamReader(new java.io.FileInputStream("/proc/self/cmdline")))) {
@@ -86,14 +96,19 @@ public class PhantomApp extends Application {
         }
         return null;
     }
+
     public static List<String> findAllPubgPackages(Context ctx) {
         List<String> out = new ArrayList<>();
-        String[] known = { "com.tencent.ig", "com.tencent.iglite", "com.pubg.krmobile",
-            "com.vng.pubgmobile", "com.rekoo.pubgm", "com.pubg.imobile", "com.pubg.bd" };
+        String[] known = {
+            "com.tencent.ig", "com.tencent.igfit", "com.tencent.iglite",
+            "com.pubg.krmobile", "com.vng.pubgmobile", "com.rekoo.pubgm",
+            "com.pubg.imobile", "com.pubg.bd"
+        };
         PackageManager pm = ctx.getPackageManager();
         for (String p : known) {
-            try { if (pm.getApplicationInfo(p, 0) != null && !out.contains(p)) out.add(p); }
-            catch (PackageManager.NameNotFoundException ignored) {}
+            try {
+                if (pm.getApplicationInfo(p, 0) != null && !out.contains(p)) out.add(p);
+            } catch (PackageManager.NameNotFoundException ignored) {}
         }
         try {
             for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
@@ -105,6 +120,7 @@ public class PhantomApp extends Application {
         } catch (Throwable ignored) {}
         return out;
     }
+
     public static String findPubgPackage(Context ctx) {
         List<String> all = findAllPubgPackages(ctx);
         return all.isEmpty() ? null : all.get(0);
