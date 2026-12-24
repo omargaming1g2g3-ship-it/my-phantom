@@ -4,12 +4,13 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.util.Log;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.List;
 
 public final class SandboxLauncher {
@@ -41,19 +42,54 @@ public final class SandboxLauncher {
         return true;
     }
 
+    private static String pkgOf(Object o) {
+        if (o instanceof ApplicationInfo) return ((ApplicationInfo) o).packageName;
+        if (o instanceof PackageInfo) return ((PackageInfo) o).packageName;
+        return null;
+    }
+
+    private static String[] splitsOf(Object o) {
+        if (o instanceof ApplicationInfo) return ((ApplicationInfo) o).splitSourceDirs;
+        if (o instanceof PackageInfo) return ((PackageInfo) o).splitSourceDirs;
+        return null;
+    }
+
+    private static String srcOf(Object o) {
+        if (o instanceof ApplicationInfo) return ((ApplicationInfo) o).sourceDir;
+        if (o instanceof PackageInfo) {
+            PackageInfo pi = (PackageInfo) o;
+            return pi.applicationInfo != null ? pi.applicationInfo.sourceDir : null;
+        }
+        return null;
+    }
+
+    private static String natOf(Object o) {
+        if (o instanceof ApplicationInfo) return ((ApplicationInfo) o).nativeLibraryDir;
+        if (o instanceof PackageInfo) {
+            PackageInfo pi = (PackageInfo) o;
+            return pi.applicationInfo != null ? pi.applicationInfo.nativeLibraryDir : null;
+        }
+        return null;
+    }
+
     public static boolean launch(Context ctx, String pkg) {
         LOG.setLength(0);
         log("launch(" + pkg + ")");
+
         try {
             BlackBoxCore core = BlackBoxCore.get();
 
-            for (Method m : core.getClass().getMethods()) {
-                String n = m.getName().toLowerCase();
-                if (n.contains("install") || n.contains("launch")
-                        || n.contains("package") || n.contains("app")) {
-                    log("m: " + m.getName() + Arrays.toString(m.getParameterTypes())
-                            + " -> " + m.getReturnType().getSimpleName());
+            try {
+                PackageManager pm = ctx.getPackageManager();
+                ApplicationInfo phoneAi = pm.getApplicationInfo(pkg, 0);
+                int phoneSplits = phoneAi.splitSourceDirs == null ? 0 : phoneAi.splitSourceDirs.length;
+                log("phone: base=" + phoneAi.sourceDir);
+                log("phone: splits=" + phoneSplits);
+                if (phoneSplits > 0) {
+                    for (String s : phoneAi.splitSourceDirs) log("  split: " + s);
                 }
+            } catch (Throwable t) {
+                log("phone ai read: " + t);
             }
 
             boolean installed = false;
@@ -61,17 +97,15 @@ public final class SandboxLauncher {
                 List<?> list = core.getInstalledPackages(0, 0);
                 log("installedCount=" + (list == null ? -1 : list.size()));
                 if (list != null) {
-                    int shown = 0;
                     for (Object o : list) {
-                        if (o instanceof ApplicationInfo) {
-                            ApplicationInfo ai = (ApplicationInfo) o;
-                            if (shown++ < 15) {
-                                log("  pkg=" + ai.packageName
-                                        + " src=" + ai.sourceDir
-                                        + " nat=" + ai.nativeLibraryDir
-                                        + " splits=" + Arrays.toString(ai.splitSourceDirs));
-                            }
-                            if (ai.packageName.equals(pkg)) installed = true;
+                        if (o == null) continue;
+                        if (pkg.equals(pkgOf(o))) {
+                            installed = true;
+                            String[] sp = splitsOf(o);
+                            log("sandbox ai: splits=" + (sp == null ? 0 : sp.length)
+                                    + " src=" + srcOf(o)
+                                    + " nat=" + natOf(o));
+                            break;
                         }
                     }
                 }
@@ -107,13 +141,14 @@ public final class SandboxLauncher {
                         List<?> list = core.getInstalledPackages(0, 0);
                         if (list != null) {
                             for (Object o : list) {
-                                if (o instanceof ApplicationInfo
-                                        && ((ApplicationInfo) o).packageName.equals(pkg)) {
+                                if (o == null) continue;
+                                if (pkg.equals(pkgOf(o))) {
                                     installed = true;
-                                    ApplicationInfo ai = (ApplicationInfo) o;
-                                    log("after-install src=" + ai.sourceDir
-                                            + " nat=" + ai.nativeLibraryDir
-                                            + " splits=" + Arrays.toString(ai.splitSourceDirs));
+                                    String[] sp = splitsOf(o);
+                                    log("after-install ai: splits=" + (sp == null ? 0 : sp.length)
+                                            + " src=" + srcOf(o)
+                                            + " nat=" + natOf(o));
+                                    break;
                                 }
                             }
                         }
@@ -153,24 +188,11 @@ public final class SandboxLauncher {
             log("triedLaunch=" + tried + " launched=" + launched);
 
             if (!launched) {
-                try {
-                    Method gi = core.getClass()
-                            .getMethod("getLaunchIntentForPackage", String.class, int.class);
-                    log("getLaunchIntentForPackage(String,int) -> " + gi.invoke(core, pkg, 0));
-                } catch (Throwable t) {
-                    log("no getLaunchIntentForPackage(String,int): " + t);
-                }
-                try {
-                    Method gi = core.getClass()
-                            .getMethod("getLaunchIntentForPackage", String.class);
-                    log("getLaunchIntentForPackage(String) -> " + gi.invoke(core, pkg));
-                } catch (Throwable t) {
-                    log("no getLaunchIntentForPackage(String): " + t);
-                }
                 showLog(ctx);
                 return false;
             }
             return true;
+
         } catch (Throwable t) {
             log("FATAL: " + t);
             showLog(ctx);
