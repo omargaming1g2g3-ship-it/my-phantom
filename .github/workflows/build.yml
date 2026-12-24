@@ -65,6 +65,16 @@ jobs:
           echo "=== root ==="
           ls -la
 
+      - name: Patch Bcore for split APK support
+        run: |
+          if [ -f patches/patch_bcore_splits.py ]; then
+            python3 patches/patch_bcore_splits.py
+            echo "--- diff ---"
+            git diff --stat 2>/dev/null || true
+          else
+            echo "SKIP: patches/patch_bcore_splits.py not found"
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -107,112 +117,77 @@ jobs:
           gradle wrapper --gradle-version 8.7
           chmod +x gradlew
 
-      - name: Build release APK (pass 1 — build native libraries)
+      - name: Build release APK (pass 1)
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Encrypt agent library into assets
         run: |
           SO=$(find app/.cxx -type f -name "libhwui_ext.so" -path "*arm64-v8a*" 2>/dev/null | head -1)
-          if [ -z "$SO" ]; then
-            SO=$(find app -type f -name "libhwui_ext.so" 2>/dev/null | head -1)
-          fi
-          if [ -z "$SO" ]; then
-            echo "ERROR: libhwui_ext.so not found after pass 1"
-            find app -name "*.so" 2>/dev/null | head -30
-            exit 1
-          fi
+          if [ -z "$SO" ]; then SO=$(find app -type f -name "libhwui_ext.so" 2>/dev/null | head -1); fi
+          if [ -z "$SO" ]; then echo "ERROR: libhwui_ext.so not found"; exit 1; fi
           echo "Found SO: $SO"
-          echo "SO size: $(stat -c%s "$SO") bytes"
-          echo "SO sha256: $(sha256sum "$SO" | cut -d' ' -f1)"
           mkdir -p app/src/main/assets
-
           cat > /tmp/enc.py <<'PYEOF'
-          import sys
-          KEY = 0x4F2A9C1E5B8D7F33
-          M = 0xFFFFFFFFFFFFFFFF
-          so = sys.argv[1]
-          data = bytearray(open(so, 'rb').read())
-          if data[0:4] != b'\x7fELF':
-              sys.exit(f"ERROR: not an ELF file, magic={data[0:4]!r}")
-          s = KEY ^ 0xA5A5A5A5A5A5A5A5
-          for i in range(len(data)):
-              s = (s + 0x9E3779B97F4A7C15) & M
-              z = s
-              z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
-              z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
-              s = z ^ (z >> 31)
-              data[i] ^= s & 0xFF
-          out = "app/src/main/assets/libhwui_ext.enc"
-          open(out, 'wb').write(data)
-          print(f"encrypted {len(data)} bytes -> {out}")
-          print(f"first 4 encrypted bytes: {data[0:4].hex()}")
-          PYEOF
-
-          # remove leading whitespace from heredoc
+import sys
+KEY = 0x4F2A9C1E5B8D7F33
+M = 0xFFFFFFFFFFFFFFFF
+so = sys.argv[1]
+data = bytearray(open(so, 'rb').read())
+if data[0:4] != b'\x7fELF':
+    sys.exit(f"not an ELF")
+s = KEY ^ 0xA5A5A5A5A5A5A5A5
+for i in range(len(data)):
+    s = (s + 0x9E3779B97F4A7C15) & M
+    z = s
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
+    s = z ^ (z >> 31)
+    data[i] ^= s & 0xFF
+out = "app/src/main/assets/libhwui_ext.enc"
+open(out, 'wb').write(data)
+print(f"encrypted {len(data)} bytes -> {out}")
+PYEOF
           sed -i 's/^          //' /tmp/enc.py
           python3 /tmp/enc.py "$SO"
-          echo "=== assets after encrypt ==="
-          ls -la app/src/main/assets/
 
-      - name: Verify encryption (decrypt + ELF check)
+      - name: Verify encryption
         run: |
           cat > /tmp/verify.py <<'PYEOF'
-          KEY = 0x4F2A9C1E5B8D7F33
-          M = 0xFFFFFFFFFFFFFFFF
-          data = bytearray(open("app/src/main/assets/libhwui_ext.enc", 'rb').read())
-          s = KEY ^ 0xA5A5A5A5A5A5A5A5
-          for i in range(len(data)):
-              s = (s + 0x9E3779B97F4A7C15) & M
-              z = s
-              z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
-              z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
-              s = z ^ (z >> 31)
-              data[i] ^= s & 0xFF
-          if data[0:4] != b'\x7fELF':
-              raise SystemExit(f"FAIL: decrypt did not produce ELF magic — got {data[0:4]!r}")
-          print(f"VERIFY OK — decrypt round-trips to ELF magic. size={len(data)}")
-          # also verify sha256 matches original .so
-          import hashlib
-          print(f"decrypted sha256: {hashlib.sha256(data).hexdigest()}")
-          PYEOF
+KEY = 0x4F2A9C1E5B8D7F33
+M = 0xFFFFFFFFFFFFFFFF
+data = bytearray(open("app/src/main/assets/libhwui_ext.enc", 'rb').read())
+s = KEY ^ 0xA5A5A5A5A5A5A5A5
+for i in range(len(data)):
+    s = (s + 0x9E3779B97F4A7C15) & M
+    z = s
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
+    s = z ^ (z >> 31)
+    data[i] ^= s & 0xFF
+if data[0:4] != b'\x7fELF':
+    raise SystemExit(f"FAIL: decrypt -> {data[0:4]!r}")
+print(f"VERIFY OK — ELF magic after decrypt, size={len(data)}")
+PYEOF
           sed -i 's/^          //' /tmp/verify.py
           python3 /tmp/verify.py
 
-          # compare sha with the original .so
-          SO=$(find app/.cxx -type f -name "libhwui_ext.so" -path "*arm64-v8a*" 2>/dev/null | head -1)
-          if [ -n "$SO" ]; then
-            echo "original sha256: $(sha256sum "$SO" | cut -d' ' -f1)"
-          fi
-
-      - name: Build release APK (pass 2 — repackage with encrypted assets)
+      - name: Build release APK (pass 2)
         run: ./gradlew assembleRelease --stacktrace --no-daemon
 
       - name: Verify APK contents
         run: |
           APK=$(find app/build/outputs/apk/release -name "app-release-unsigned.apk" | head -1)
-          echo "APK: $APK"
-          echo "APK size: $(stat -c%s "$APK") bytes"
-          echo "=== native libs in APK ==="
-          unzip -l "$APK" | grep -E "lib/.*\.so" || echo "(no .so files in APK — expected)"
-          echo "=== assets in APK ==="
-          unzip -l "$APK" | grep -E "assets/.*" || echo "(no assets in APK)"
-          echo "=== checks ==="
+          unzip -l "$APK" | grep -E "lib/.*\.so" || echo "(no .so — expected)"
+          unzip -l "$APK" | grep -E "assets/.*" || true
           if unzip -l "$APK" | grep -q "lib/arm64-v8a/libhwui_ext.so"; then
-            echo "FAIL: libhwui_ext.so IS in APK — excludes failed"
-            exit 1
+            echo "FAIL: libhwui_ext.so IS in APK"; exit 1
           else
-            echo "OK: libhwui_ext.so NOT in APK (excluded correctly)"
+            echo "OK: libhwui_ext.so NOT in APK"
           fi
           if unzip -l "$APK" | grep -q "assets/libhwui_ext.enc"; then
-            echo "OK: assets/libhwui_ext.enc present in APK"
+            echo "OK: libhwui_ext.enc present"
           else
-            echo "FAIL: assets/libhwui_ext.enc MISSING from APK — asset not included"
-            exit 1
-          fi
-          if unzip -l "$APK" | grep -q "lib/arm64-v8a/libguard.so"; then
-            echo "OK: libguard.so present in APK (needed for JNI memfd loader)"
-          else
-            echo "WARN: libguard.so not in APK — AgentLoader will fail"
+            echo "FAIL: libhwui_ext.enc missing"; exit 1
           fi
 
       - name: Generate keystore
@@ -227,14 +202,11 @@ jobs:
       - name: Sign APK
         run: |
           APK=$(find app/build/outputs/apk/release -name "app-release-unsigned.apk" | head -1)
-          echo "Signing: $APK"
           APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort -V | tail -1)
-          echo "apksigner: $APKSIGNER"
           "$APKSIGNER" sign \
             --ks phantom.jks --ks-key-alias phantom \
             --ks-pass pass:phantom123 --key-pass pass:phantom123 \
-            --out app/build/outputs/apk/release/app-release-signed.apk \
-            "$APK"
+            --out app/build/outputs/apk/release/app-release-signed.apk "$APK"
           "$APKSIGNER" verify --verbose app/build/outputs/apk/release/app-release-signed.apk
 
       - name: Upload APK
