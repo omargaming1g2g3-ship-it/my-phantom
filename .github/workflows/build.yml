@@ -65,16 +65,6 @@ jobs:
           echo "=== root ==="
           ls -la
 
-      - name: Patch Bcore for split APK support
-        run: |
-          if [ -f patches/patch_bcore_splits.py ]; then
-            python3 patches/patch_bcore_splits.py
-            echo "--- diff ---"
-            git diff --stat 2>/dev/null || true
-          else
-            echo "SKIP: patches/patch_bcore_splits.py not found"
-          fi
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -128,47 +118,47 @@ jobs:
           echo "Found SO: $SO"
           mkdir -p app/src/main/assets
           cat > /tmp/enc.py <<'PYEOF'
-import sys
-KEY = 0x4F2A9C1E5B8D7F33
-M = 0xFFFFFFFFFFFFFFFF
-so = sys.argv[1]
-data = bytearray(open(so, 'rb').read())
-if data[0:4] != b'\x7fELF':
-    sys.exit(f"not an ELF")
-s = KEY ^ 0xA5A5A5A5A5A5A5A5
-for i in range(len(data)):
-    s = (s + 0x9E3779B97F4A7C15) & M
-    z = s
-    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
-    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
-    s = z ^ (z >> 31)
-    data[i] ^= s & 0xFF
-out = "app/src/main/assets/libhwui_ext.enc"
-open(out, 'wb').write(data)
-print(f"encrypted {len(data)} bytes -> {out}")
-PYEOF
-          sed -i 's/^          //' /tmp/enc.py
+          import sys
+          KEY = 0x4F2A9C1E5B8D7F33
+          M = 0xFFFFFFFFFFFFFFFF
+          so = sys.argv[1]
+          data = bytearray(open(so, 'rb').read())
+          if data[0:4] != b'\x7fELF':
+              sys.exit("not an ELF")
+          s = KEY ^ 0xA5A5A5A5A5A5A5A5
+          for i in range(len(data)):
+              s = (s + 0x9E3779B97F4A7C15) & M
+              z = s
+              z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
+              z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
+              s = z ^ (z >> 31)
+              data[i] ^= s & 0xFF
+          out = "app/src/main/assets/libhwui_ext.enc"
+          open(out, 'wb').write(data)
+          print("encrypted", len(data), "bytes ->", out)
+          PYEOF
           python3 /tmp/enc.py "$SO"
+          echo "=== assets after encrypt ==="
+          ls -la app/src/main/assets/
 
       - name: Verify encryption
         run: |
           cat > /tmp/verify.py <<'PYEOF'
-KEY = 0x4F2A9C1E5B8D7F33
-M = 0xFFFFFFFFFFFFFFFF
-data = bytearray(open("app/src/main/assets/libhwui_ext.enc", 'rb').read())
-s = KEY ^ 0xA5A5A5A5A5A5A5A5
-for i in range(len(data)):
-    s = (s + 0x9E3779B97F4A7C15) & M
-    z = s
-    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
-    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
-    s = z ^ (z >> 31)
-    data[i] ^= s & 0xFF
-if data[0:4] != b'\x7fELF':
-    raise SystemExit(f"FAIL: decrypt -> {data[0:4]!r}")
-print(f"VERIFY OK — ELF magic after decrypt, size={len(data)}")
-PYEOF
-          sed -i 's/^          //' /tmp/verify.py
+          KEY = 0x4F2A9C1E5B8D7F33
+          M = 0xFFFFFFFFFFFFFFFF
+          data = bytearray(open("app/src/main/assets/libhwui_ext.enc", 'rb').read())
+          s = KEY ^ 0xA5A5A5A5A5A5A5A5
+          for i in range(len(data)):
+              s = (s + 0x9E3779B97F4A7C15) & M
+              z = s
+              z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
+              z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
+              s = z ^ (z >> 31)
+              data[i] ^= s & 0xFF
+          if data[0:4] != b'\x7fELF':
+              raise SystemExit("FAIL: decrypt did not produce ELF")
+          print("VERIFY OK — ELF magic after decrypt, size=", len(data))
+          PYEOF
           python3 /tmp/verify.py
 
       - name: Build release APK (pass 2)
