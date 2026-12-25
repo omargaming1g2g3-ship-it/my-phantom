@@ -1,3 +1,4 @@
+// language: Java, file: app/src/main/java/com/phantom/loader/EspCanvas.java
 package com.phantom.loader;
 
 import android.content.Context;
@@ -38,11 +39,10 @@ public class EspCanvas extends View {
         EspState.screenW = getWidth(); EspState.screenH = getHeight();
         AgentBridge.writeViewport(getWidth(), getHeight());
 
-        // panic hide — everything goes quiet
         if (LiveState.getBool("stealth_hidden", false)) return;
 
         if (LiveState.getBool("aim_enabled", false)) {
-            int aimFov = LiveState.getInt("aim_fov", 120);
+            int aimFov = LiveState.getInt("aim_fov", 15);          // FIX: 120 → 15
             float camFov = EspState.cameraFov;
             if (camFov > 1f && camFov < 179f) {
                 float radius = (getWidth() / 2f) * (float) (Math.tan(Math.toRadians(aimFov / 2.0))
@@ -99,6 +99,7 @@ public class EspCanvas extends View {
     }
 
     private void drawBox(Canvas c, EspState.Player p) {
+        if (!p.visible) return;      // defensive — see note below
         float h = p.footY - p.headY; float w = h * 0.45f;
         if (h < 10) return;
         if (LiveState.getBool("esp_box", true)) {
