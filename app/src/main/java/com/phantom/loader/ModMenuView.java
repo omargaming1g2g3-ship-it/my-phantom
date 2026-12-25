@@ -81,11 +81,8 @@ public class ModMenuView extends LinearLayout {
         }
     };
 
-    private int dp(float v) {
-        return (int)(v * d + 0.5f);
-    }
+    private int dp(float v) { return (int)(v * d + 0.5f); }
 
-    // behavioral defaults — safer against pattern detection
     private boolean defaultFor(String key) {
         switch (key) {
             case "aim_chest":
@@ -151,7 +148,7 @@ public class ModMenuView extends LinearLayout {
         h.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         TextView ver = new TextView(getContext());
-        ver.setText("v1.0");
+        ver.setText("v2.1");
         ver.setTextColor(C_TEXT3);
         ver.setTextSize(10f);
         ver.setPadding(dp(6), dp(2), dp(6), dp(2));
@@ -428,6 +425,7 @@ public class ModMenuView extends LinearLayout {
 
         section("World");
         addToggle("esp_loot",     "Loot ESP",          "Weapons and crates");
+        addToggle("esp_egg",      "Lv4 Egg ESP",       "Level-4 armor eggs (gold ring)");
         addToggle("esp_vehicles", "Vehicles ESP",      "Cars, bikes, boats");
 
         section("Ranges");
@@ -456,6 +454,9 @@ public class ModMenuView extends LinearLayout {
         addToggle("radar", "Radar", "Top-right mini-map");
         addSeek("radar_range", 50, 500, 250, "Radar range (m)");
 
+        section("Stealth");
+        addToggle("stealth_hidden", "Panic hide", "Instantly hide ESP + radar");
+
         section("Camera");
         addSeek("ipad_fov", 60, 120, 90, "Camera FOV");
 
@@ -473,6 +474,10 @@ public class ModMenuView extends LinearLayout {
             AgentBridge.setAimTarget(tgt);
         }
         if (key.startsWith("esp_") || key.equals("radar")) {
+            EspCanvas.forceInvalidate();
+            RadarView.forceInvalidate();
+        }
+        if (key.equals("stealth_hidden")) {
             EspCanvas.forceInvalidate();
             RadarView.forceInvalidate();
         }
