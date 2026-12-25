@@ -120,7 +120,12 @@ static bool detect_tracer() {
     raw_close_fd(fd);
     if (n <= 0) return false;
     buf[n] = 0;
-    const char* tp = strstr(buf, "TracerPid:");
+
+    static constexpr phantom_str::Enc<11> kTracerPid("TracerPid:");
+    char tracerKey[11];
+    kTracerPid.decode(tracerKey);
+
+    const char* tp = strstr(buf, tracerKey);
     if (!tp) return false;
     tp += 10;
     while (*tp == ' ' || *tp == '\t') tp++;
@@ -361,8 +366,6 @@ static void* main_loop(void*) {
         }
 
         if (g_panic) {
-            // Hide everything: zero counts, keep seq even (no increment).
-            // Java parser accepts the frame but sees 0 players → ESP hidden.
             g_shm->playerCount = 0;
             g_shm->lootCount = 0;
             g_shm->vehicleCount = 0;
@@ -484,6 +487,7 @@ static void apply_command(int32_t cmd, float val) {
             break;
         }
         case 7: {
+            if (val < 40.f || val > 140.f) break;
             uintptr_t cam = (uintptr_t) g_shm->cam;
             if (cam) phantom_safe_write(cam + 0x444ULL, &val, 4);
             break;
@@ -574,9 +578,21 @@ static void* socket_loop(void*) {
 
 __attribute__((constructor))
 static void agent_ctor() {
+    // Seed PRNG with unpredictable entropy (time + pid + ASLR address)
+    {
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        unsigned _seed = (unsigned)(_ts.tv_nsec ^ (_ts.tv_sec * 2654435761u))
+                         ^ (unsigned) getpid()
+                         ^ (unsigned)(uintptr_t) &_ts;
+        srand(_seed);
+    }
+
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    prctl(PR_SET_NAME, "GPU_Thread", 0, 0, 0);
+    // NOTE: no PR_SET_NAME here — the constructor runs on the caller's thread
+    // (likely the game's main thread). Renaming it would be a detection vector.
+
     build_sock_names();
     memset(g_shm, 0, sizeof(PhantomShm));
     g_shm->magic    = PHANTOM_SHM_MAGIC;
