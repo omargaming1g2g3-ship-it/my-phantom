@@ -7,4 +7,6 @@ public final class AgentCmd {
     public static final int LOOT_DIST = 12;
     public static final int VEH_DIST = 13;
     public static final int SET_OFFS = 14;
+    public static final int AIM_MAX_DIST = 15;
+    public static final int CAM_FOV_ENABLE = 16;
 }
