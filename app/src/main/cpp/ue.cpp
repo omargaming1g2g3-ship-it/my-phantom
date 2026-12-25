@@ -1,5 +1,6 @@
 #include "phantom_shm.h"
 #include "safe_mem.h"
+#include "str_enc.h"
 #include <cstring>
 #include <cmath>
 #include <cstdio>
@@ -9,6 +10,18 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+
+// Decode-once encrypted string
+#define DSTR(lit) ([]{ \
+    static char _b[sizeof(lit)]; \
+    static bool _i = false; \
+    if (!_i) { \
+        constexpr phantom_str::Enc<sizeof(lit)> _e(lit); \
+        _e.decode(_b); \
+        _i = true; \
+    } \
+    return _b; \
+}())
 
 static uint64_t g_off_uworld   = 0x10D1B788ULL;
 static uint64_t g_off_gnames   = 0x89750B0ULL;
@@ -181,7 +194,12 @@ static bool valid_cam(uintptr_t c) {
 }
 
 extern "C" uintptr_t ue_find_pc() {
-    static const char* kPc[] = { "ASTExtraPlayerController", "STExtraPlayerController", "PlayerController", nullptr };
+    const char* kPc[] = {
+        DSTR("ASTExtraPlayerController"),
+        DSTR("STExtraPlayerController"),
+        DSTR("PlayerController"),
+        nullptr
+    };
     std::vector<uintptr_t> pcs;
     collect_class_any(g_cls_pc, kPc, pcs);
     const uintptr_t cands[] = { 0x548ULL, 0x4E8ULL, 0x498ULL };
@@ -235,7 +253,9 @@ extern "C" bool ue_validate_globals() {
     if (!valid_ptr(b0)) return false;
     char s[64];
     if (!fname_decode(b0, s, sizeof(s))) return false;
-    if (strcmp(s, "None") != 0 && strcmp(s, "ByteProperty") != 0 && strcmp(s, "IntProperty") != 0)
+    if (strcmp(s, DSTR("None")) != 0
+        && strcmp(s, DSTR("ByteProperty")) != 0
+        && strcmp(s, DSTR("IntProperty")) != 0)
         return false;
     uintptr_t chunks = rdv<uintptr_t>(g_guobj, 0);
     if (!valid_ptr(chunks)) return false;
@@ -251,7 +271,9 @@ extern "C" bool ue_validate_globals() {
     if (!valid_ptr(blk)) return false;
     char nm[64];
     if (!fname_decode(blk + off, nm, sizeof(nm))) return false;
-    return strcmp(nm, "Class") == 0 || strcmp(nm, "Object") == 0 || strncmp(nm, "Default__", 9) == 0;
+    return strcmp(nm, DSTR("Class")) == 0
+        || strcmp(nm, DSTR("Object")) == 0
+        || strncmp(nm, DSTR("Default__"), 9) == 0;
 }
 
 static bool w2s(const float* w, const float* cp, const float* cr, float fov,
@@ -310,8 +332,13 @@ static float read_fstring(uintptr_t a, char* out, int max) {
 extern "C" int ue_fill_players(const float* camPos, const float* camRot, float fov,
                                int sw, int sh, int localTeam, float maxDist,
                                PhantomPlayer* out, int maxOut) {
-    static const char* kChars[] = { "ASTExtraPlayerCharacter", "STExtraPlayerCharacter",
-        "ASTExtraBaseCharacter", "STExtraBaseCharacter", nullptr };
+    const char* kChars[] = {
+        DSTR("ASTExtraPlayerCharacter"),
+        DSTR("STExtraPlayerCharacter"),
+        DSTR("ASTExtraBaseCharacter"),
+        DSTR("STExtraBaseCharacter"),
+        nullptr
+    };
     std::vector<uintptr_t> chs;
     collect_class_any(g_cls_char, kChars, chs);
     int n = 0;
@@ -378,10 +405,24 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
 extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
                             int sw, int sh, float maxDist,
                             PhantomLoot* out, int maxOut) {
-    static const char* kWeapons[] = { "STExtraWeapon", "STExtraWeaponBase", "WeaponBase", nullptr };
-    static const char* kCrates[] = { "STExtraPickUpWrapperActor", "PickUpListWrapperActor",
-        "PickUpWrapperActor", nullptr };
-    static const char* kEggs[] = { "Egg", "Lv4Egg", "Level4Egg", nullptr };
+    const char* kWeapons[] = {
+        DSTR("STExtraWeapon"),
+        DSTR("STExtraWeaponBase"),
+        DSTR("WeaponBase"),
+        nullptr
+    };
+    const char* kCrates[] = {
+        DSTR("STExtraPickUpWrapperActor"),
+        DSTR("PickUpListWrapperActor"),
+        DSTR("PickUpWrapperActor"),
+        nullptr
+    };
+    const char* kEggs[] = {
+        DSTR("Egg"),
+        DSTR("Lv4Egg"),
+        DSTR("Level4Egg"),
+        nullptr
+    };
 
     struct Entry { uintptr_t obj; const char* label; int type; };
     std::vector<Entry> entries;
@@ -426,7 +467,12 @@ extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
 extern "C" int ue_fill_vehicles(const float* camPos, const float* camRot, float fov,
                                 int sw, int sh, float maxDist,
                                 PhantomVehicle* out, int maxOut) {
-    static const char* kVehs[] = { "STExtraVehicleBase", "STExtraWheeledVehicle", "VehicleBase", nullptr };
+    const char* kVehs[] = {
+        DSTR("STExtraVehicleBase"),
+        DSTR("STExtraWheeledVehicle"),
+        DSTR("VehicleBase"),
+        nullptr
+    };
     std::vector<uintptr_t> objs;
     collect_class_any(g_cls_veh, kVehs, objs);
     int n = 0;
