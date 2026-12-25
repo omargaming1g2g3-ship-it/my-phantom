@@ -24,7 +24,16 @@
 #include "syscall_raw.h"
 #include "str_enc.h"
 
+#ifndef PHANTOM_DEBUG
+#define PHANTOM_DEBUG 0
+#endif
+
+#if PHANTOM_DEBUG
 #define TAG "hwui_ext"
+#define PLOG(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#else
+#define PLOG(...) ((void)0)
+#endif
 
 extern "C" {
     uintptr_t ue_base();
@@ -71,7 +80,7 @@ static int g_tracer_count = 0;
 static int arm_target_sec() {
     if (g_arm_target_sec == 0) {
         g_arm_target_sec = 5 + (rand() % 26);
-        __android_log_print(ANDROID_LOG_INFO, TAG, "arm target = %ds", g_arm_target_sec);
+        PLOG("arm target = %ds", g_arm_target_sec);
     }
     return g_arm_target_sec;
 }
@@ -88,7 +97,7 @@ static void check_arm() {
     if (g_arm_start_ms == 0) { g_arm_start_ms = now; return; }
     if (now - g_arm_start_ms >= (uint64_t) arm_target_sec() * 1000ULL) {
         g_armed = 1;
-        __android_log_print(ANDROID_LOG_INFO, TAG, "agent armed");
+        PLOG("agent armed");
     }
 }
 
@@ -138,14 +147,14 @@ static void check_tracer() {
         if (now < g_panic_until_ms) return;
         g_panic = 0;
         g_tracer_count = 0;
-        __android_log_print(ANDROID_LOG_INFO, TAG, "panic cleared");
+        PLOG("panic cleared");
     }
     if (detect_tracer()) {
         g_tracer_count++;
         if (g_tracer_count >= 3) {
             g_panic = 1;
             g_panic_until_ms = now + 60000;
-            __android_log_print(ANDROID_LOG_WARN, TAG, "PANIC: tracer");
+            PLOG("PANIC: tracer");
         }
     } else {
         g_tracer_count = 0;
@@ -234,8 +243,7 @@ static void detect_offsets() {
     for (const auto& s : kKnown) {
         ue_set_globals(s.uw, s.gn, s.go);
         if (ue_validate_globals()) {
-            __android_log_print(ANDROID_LOG_INFO, TAG,
-                "detected uw=0x%llx gn=0x%llx go=0x%llx",
+            PLOG("detected uw=0x%llx gn=0x%llx go=0x%llx",
                 (unsigned long long) s.uw, (unsigned long long) s.gn, (unsigned long long) s.go);
             return;
         }
@@ -258,8 +266,7 @@ static void load_offsets() {
     if (phantom_dump_offsets(&uw, &gn, &go)) {
         ue_set_globals(uw, gn, go);
         write_offsets_file(uw, gn, go);
-        __android_log_print(ANDROID_LOG_INFO, TAG,
-            "auto-dumped uw=0x%llx gn=0x%llx go=0x%llx",
+        PLOG("auto-dumped uw=0x%llx gn=0x%llx go=0x%llx",
             (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
     }
 }
@@ -318,7 +325,7 @@ static void* thread_renamer(void*) {
     };
     const int n = (int) (sizeof(names) / sizeof(names[0]));
     while (g_running) {
-        usleep(30 * 1000000);
+        usleep((15 + (rand() % 45)) * 1000000);
         int idx = rand() % n;
         pthread_setname_np(pthread_self(), names[idx]);
     }
@@ -327,12 +334,12 @@ static void* thread_renamer(void*) {
 
 static void* hook_check_thread(void*) {
     while (g_running) {
-        usleep(25 * 1000000);
+        usleep((20 + (rand() % 30)) * 1000000);
         void* p = dlsym(RTLD_DEFAULT, "openat");
         if (p) {
             uint32_t insn = *(uint32_t*) p;
             if ((insn & 0x7C000000u) != 0x14000000u) {
-                __android_log_print(ANDROID_LOG_WARN, TAG, "hook openat missing");
+                PLOG("hook openat missing");
             }
         }
     }
@@ -463,7 +470,12 @@ static void* main_loop(void*) {
         pthread_mutex_unlock(&g_state_mutex);
 
         if (g_aim_enabled && cam && g_shm->playerCount > 0) aim_tick();
-        usleep(16000 + (rand() & 0x1FFF));
+
+        {
+            uint32_t _s = 16000u + (rand() % 25000u);
+            if ((rand() % 20) == 0) _s += 50000u + (rand() % 150000u);
+            usleep(_s);
+        }
     }
     return nullptr;
 }
@@ -539,7 +551,7 @@ static void* socket_loop(void*) {
     int ctl = bind_unix(g_sock_ctl);
     int st  = bind_unix(g_sock_state);
     if (ctl < 0 || st < 0) {
-        __android_log_print(ANDROID_LOG_ERROR, TAG, "bind failed ctl=%d st=%d", ctl, st);
+        PLOG("bind failed ctl=%d st=%d", ctl, st);
         close(ctl); close(st);
         return nullptr;
     }
@@ -578,7 +590,6 @@ static void* socket_loop(void*) {
 
 __attribute__((constructor))
 static void agent_ctor() {
-    // Seed PRNG with unpredictable entropy (time + pid + ASLR address)
     {
         struct timespec _ts;
         clock_gettime(CLOCK_MONOTONIC, &_ts);
@@ -590,8 +601,6 @@ static void agent_ctor() {
 
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    // NOTE: no PR_SET_NAME here — the constructor runs on the caller's thread
-    // (likely the game's main thread). Renaming it would be a detection vector.
 
     build_sock_names();
     memset(g_shm, 0, sizeof(PhantomShm));
