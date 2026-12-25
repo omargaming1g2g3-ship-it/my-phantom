@@ -60,7 +60,6 @@ public final class AgentBridge {
         sThread = new Thread(AgentBridge::loop, "FinalizerWatchdogDaemon");
         sThread.start();
     }
-
     public static void stop() { sRunning = false; sSynced = false; }
 
     private static void loop() {
@@ -181,17 +180,23 @@ public final class AgentBridge {
     private static boolean syncConfig() {
         boolean ok = true;
         ok &= sendEx(AgentCmd.AIM_ENABLE, LiveState.getBool("aim_enabled", false) ? 1f : 0f);
-        ok &= sendEx(AgentCmd.AIM_FOV, LiveState.getInt("aim_fov", 120));
+        ok &= sendEx(AgentCmd.AIM_FOV, LiveState.getInt("aim_fov", 45));
         boolean head = LiveState.getBool("aim_head", true);
-        boolean chest = LiveState.getBool("aim_chest", false);
+        boolean chest = LiveState.getBool("aim_chest", true);
         int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
         ok &= sendEx(AgentCmd.AIM_TARGET, tgt);
-        ok &= sendEx(AgentCmd.MAX_DIST, LiveState.getInt("esp_max_dist", 400));
-        ok &= sendEx(AgentCmd.LOOT_DIST, LiveState.getInt("esp_loot_dist", 200));
-        ok &= sendEx(AgentCmd.VEH_DIST, LiveState.getInt("esp_veh_dist", 300));
+        ok &= sendEx(AgentCmd.MAX_DIST, LiveState.getInt("esp_max_dist", 150));
+        ok &= sendEx(AgentCmd.LOOT_DIST, LiveState.getInt("esp_loot_dist", 150));
+        ok &= sendEx(AgentCmd.VEH_DIST, LiveState.getInt("esp_veh_dist", 200));
+        ok &= sendEx(AgentCmd.AIM_MAX_DIST, LiveState.getInt("aim_max_dist", 60));
         ok &= sendEx(AgentCmd.CAM_FOV, LiveState.getInt("ipad_fov", 90));
         ok &= sendEx(AgentCmd.AIM_PLAYERS_ONLY, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
-        ok &= sendOffsets(Offsets.UWORLD_GLOBAL, Offsets.GNAMES_GLOBAL, Offsets.GUOBJECT_GLOBAL);
+        ok &= sendEx(AgentCmd.CAM_FOV_ENABLE, LiveState.getBool("ipad_fov_enabled", false) ? 1f : 0f);
+        // Offsets: send whatever is currently in the JSON (0 if not loaded yet — native validates)
+        long[] offs = Offsets.snapshot();
+        if (offs[0] > 0 && offs[1] > 0 && offs[2] > 0) {
+            ok &= sendOffsets(offs[0], offs[1], offs[2]);
+        }
         return ok;
     }
 
@@ -215,15 +220,12 @@ public final class AgentBridge {
     public static void setMaxDist(float m)   { send(AgentCmd.MAX_DIST, m); }
     public static void setLootDist(float m)  { send(AgentCmd.LOOT_DIST, m); }
     public static void setVehDist(float m)   { send(AgentCmd.VEH_DIST, m); }
+    public static void setAimMaxDist(float m){ send(AgentCmd.AIM_MAX_DIST, m); }
     public static void flipAimSign()         { send(AgentCmd.FLIP_SIGN, 0f); }
     public static void dumpOffsets()         { send(AgentCmd.DUMP, 0f); }
     public static void setCameraFov(float f) { send(AgentCmd.CAM_FOV, f); }
     public static void setAimPlayersOnly(boolean on) { send(AgentCmd.AIM_PLAYERS_ONLY, on ? 1f : 0f); }
-    public static void setAimMaxDist(int m) { setMaxDist(m); }
-    public static void setCameraFovEnabled(boolean on) {
-        int fov = on ? LiveState.getInt("ipad_fov", 90) : 90;
-        setCameraFov(fov);
-    }
+    public static void setCameraFovEnabled(boolean on) { send(AgentCmd.CAM_FOV_ENABLE, on ? 1f : 0f); }
 
     private static synchronized boolean sendEx(int cmd, float val) {
         try {
