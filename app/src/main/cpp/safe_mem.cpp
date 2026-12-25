@@ -1,45 +1,32 @@
+// language: C++, file: app/src/main/cpp/safe_mem.cpp
 #define _GNU_SOURCE
 #include "safe_mem.h"
-#include <signal.h>
-#include <setjmp.h>
-#include <cstring>
+#include <sys/uio.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <link.h>
-static __thread sigjmp_buf t_jmp;
-static __thread volatile sig_atomic_t t_armed = 0;
-static void segv_handler(int sig) {
-    if (t_armed) { t_armed = 0; siglongjmp(t_jmp, 1); }
-    signal(sig, SIG_DFL);
-    raise(sig);
+#include <cstring>
+
+bool phantom_safe_read(uintptr_t addr, void* buf, size_t n) {
+    if (!addr || !buf || !n) return false;
+    if (addr < 0x10000ULL) return false;
+    struct iovec local  = { buf, n };
+    struct iovec remote = { (void*) addr, n };
+    ssize_t r = syscall(__NR_process_vm_readv, 0, &local, 1, &remote, 1, 0);
+    return r == (ssize_t) n;
 }
-void phantom_install_guard() {
-    static char alt[65536];
-    stack_t ss{ alt, sizeof(alt), 0 };
-    sigaltstack(&ss, nullptr);
-    struct sigaction sa{};
-    sa.sa_handler = segv_handler;
-    sa.sa_flags = SA_NODEFER | SA_ONSTACK;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, nullptr);
-    sigaction(SIGBUS, &sa, nullptr);
+
+bool phantom_safe_write(uintptr_t addr, const void* buf, size_t n) {
+    if (!addr || !buf || !n) return false;
+    if (addr < 0x10000ULL) return false;
+    struct iovec local  = { (void*) buf, n };
+    struct iovec remote = { (void*) addr, n };
+    ssize_t r = syscall(__NR_process_vm_writev, 0, &local, 1, &remote, 1, 0);
+    return r == (ssize_t) n;
 }
-bool phantom_safe_read(uintptr_t addr, void* out, size_t n) {
-    if (addr < 0x10000000ULL || addr > 0x800000000000ULL) return false;
-    if (sigsetjmp(t_jmp, 1) != 0) return false;
-    t_armed = 1;
-    memcpy(out, (const void*) addr, n);
-    t_armed = 0;
-    return true;
-}
-bool phantom_safe_write(uintptr_t addr, const void* in, size_t n) {
-    if (addr < 0x10000000ULL || addr > 0x800000000000ULL) return false;
-    if (sigsetjmp(t_jmp, 1) != 0) return false;
-    t_armed = 1;
-    memcpy((void*) addr, in, n);
-    t_armed = 0;
-    return true;
-}
+
 uintptr_t phantom_find_module(const char* name) {
-    struct Ctx { const char* name; uintptr_t base; } ctx{ name, 0 };
+    struct Ctx { uintptr_t base; const char* name; } ctx{ 0, name };
     dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* d) -> int {
         auto* c = static_cast<Ctx*>(d);
         if (info->dlpi_name && strstr(info->dlpi_name, c->name)) {
@@ -49,4 +36,8 @@ uintptr_t phantom_find_module(const char* name) {
         return 0;
     }, &ctx);
     return ctx.base;
+}
+
+void phantom_install_guard() {
+    // process_vm_readv/writev return EFAULT instead of SIGSEGV — no handler needed.
 }
