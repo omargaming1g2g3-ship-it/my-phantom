@@ -219,6 +219,11 @@ public final class AgentBridge {
     public static void dumpOffsets()         { send(AgentCmd.DUMP, 0f); }
     public static void setCameraFov(float f) { send(AgentCmd.CAM_FOV, f); }
     public static void setAimPlayersOnly(boolean on) { send(AgentCmd.AIM_PLAYERS_ONLY, on ? 1f : 0f); }
+    public static void setAimMaxDist(int m) { setMaxDist(m); }
+    public static void setCameraFovEnabled(boolean on) {
+        int fov = on ? LiveState.getInt("ipad_fov", 90) : 90;
+        setCameraFov(fov);
+    }
 
     private static synchronized boolean sendEx(int cmd, float val) {
         try {
