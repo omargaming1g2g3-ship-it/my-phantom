@@ -5,20 +5,25 @@
 #include <cstdio>
 #include <vector>
 #include <algorithm>
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+
 static uint64_t g_off_uworld   = 0x10D1B788ULL;
 static uint64_t g_off_gnames   = 0x89750B0ULL;
 static uint64_t g_off_guobject = 0xEB04D00ULL;
+
 static uintptr_t g_base = 0, g_gnames = 0, g_guobj = 0;
 static uintptr_t g_blocks_cache = 0;
 static uint32_t  g_stride_cache = 0;
 static uintptr_t g_pc_cache  = 0;
 static uintptr_t g_cam_cache = 0;
+
 extern "C" uintptr_t ue_base() { return g_base; }
 extern "C" uintptr_t ue_camera_of(uintptr_t pc);
 extern "C" uintptr_t ue_find_pc();
+
 extern "C" void ue_set_globals(uint64_t uw, uint64_t gn, uint64_t go) {
     if (uw > 0 && uw < 0x20000000ULL) g_off_uworld   = uw;
     if (gn > 0 && gn < 0x20000000ULL) g_off_gnames   = gn;
@@ -30,6 +35,7 @@ extern "C" void ue_set_globals(uint64_t uw, uint64_t gn, uint64_t go) {
     g_blocks_cache = 0; g_stride_cache = 0;
     g_pc_cache = 0; g_cam_cache = 0;
 }
+
 extern "C" void ue_set_base(uintptr_t b) {
     g_base = b;
     g_gnames = b + g_off_gnames;
@@ -37,14 +43,17 @@ extern "C" void ue_set_base(uintptr_t b) {
     g_blocks_cache = 0; g_stride_cache = 0;
     g_pc_cache = 0; g_cam_cache = 0;
 }
+
 template <typename T>
 static T rdv(uintptr_t a, T def = T{}) {
     T v{};
     return phantom_safe_read(a, &v, sizeof(T)) ? v : def;
 }
+
 static bool valid_ptr(uintptr_t p) {
     return p >= 0x10000000ULL && p < 0x800000000000ULL && (p & 7) == 0;
 }
+
 static uintptr_t get_gnames_blocks() {
     if (g_blocks_cache) return g_blocks_cache;
     if (!g_gnames) return 0;
@@ -57,6 +66,7 @@ static uintptr_t get_gnames_blocks() {
     }
     return 0;
 }
+
 static bool fname_decode(uintptr_t entry, char* out, int max) {
     uint16_t hdr = rdv<uint16_t>(entry, 0);
     bool wide = (hdr & 1) != 0;
@@ -77,6 +87,7 @@ static bool fname_decode(uintptr_t entry, char* out, int max) {
     }
     return true;
 }
+
 static bool object_name(uintptr_t obj, char* out, int max) {
     uintptr_t cls = rdv<uintptr_t>(obj + 0x10);
     if (!valid_ptr(cls)) return false;
@@ -89,6 +100,7 @@ static bool object_name(uintptr_t obj, char* out, int max) {
     if (!valid_ptr(blk)) return false;
     return fname_decode(blk + off, out, max);
 }
+
 template <typename F>
 static void for_each_object(F fn) {
     uintptr_t chunks = rdv<uintptr_t>(g_guobj);
@@ -136,7 +148,9 @@ static void for_each_object(F fn) {
         }
     }
 }
-static uintptr_t g_cls_char = 0, g_cls_pc = 0, g_cls_weapon = 0, g_cls_veh = 0, g_cls_crate = 0;
+
+static uintptr_t g_cls_char = 0, g_cls_pc = 0, g_cls_weapon = 0, g_cls_veh = 0, g_cls_crate = 0, g_cls_egg = 0;
+
 static void collect_class(uintptr_t& cache, const char* want, std::vector<uintptr_t>& out) {
     for_each_object([&](uintptr_t o) {
         uintptr_t cls = rdv<uintptr_t>(o + 0x10);
@@ -147,12 +161,14 @@ static void collect_class(uintptr_t& cache, const char* want, std::vector<uintpt
         if (strstr(nm, want) != nullptr) { cache = cls; out.push_back(o); }
     });
 }
+
 static void collect_class_any(uintptr_t& cache, const char* const* wants, std::vector<uintptr_t>& out) {
     for (int i = 0; wants[i]; ++i) {
         collect_class(cache, wants[i], out);
         if (!out.empty()) return;
     }
 }
+
 static bool valid_cam(uintptr_t c) {
     if (!valid_ptr(c)) return false;
     float fov = rdv<float>(c + 0x444ULL, 0);
@@ -163,6 +179,7 @@ static bool valid_cam(uintptr_t c) {
     if (x == 0 && y == 0 && z == 0) return false;
     return fabsf(x) < 1e7f && fabsf(y) < 1e7f && fabsf(z) < 1e7f;
 }
+
 extern "C" uintptr_t ue_find_pc() {
     static const char* kPc[] = { "ASTExtraPlayerController", "STExtraPlayerController", "PlayerController", nullptr };
     std::vector<uintptr_t> pcs;
@@ -175,6 +192,7 @@ extern "C" uintptr_t ue_find_pc() {
         }
     return 0;
 }
+
 extern "C" uintptr_t ue_find_pc_cached() {
     if (g_pc_cache && valid_ptr(g_pc_cache)) {
         uintptr_t c = ue_camera_of(g_pc_cache);
@@ -185,7 +203,9 @@ extern "C" uintptr_t ue_find_pc_cached() {
     g_cam_cache = pc ? ue_camera_of(pc) : 0;
     return pc;
 }
+
 extern "C" uintptr_t ue_cam_cached() { return g_cam_cache; }
+
 extern "C" uintptr_t ue_camera_of(uintptr_t pc) {
     const uintptr_t cands[] = { 0x548ULL, 0x4E8ULL, 0x498ULL };
     for (uintptr_t off : cands) {
@@ -194,6 +214,7 @@ extern "C" uintptr_t ue_camera_of(uintptr_t pc) {
     }
     return 0;
 }
+
 extern "C" int ue_local_team(uintptr_t pc) {
     const uintptr_t cands[] = { 0x528ULL, 0x4C0ULL, 0x488ULL };
     for (uintptr_t off : cands) {
@@ -205,6 +226,7 @@ extern "C" int ue_local_team(uintptr_t pc) {
     }
     return 0;
 }
+
 extern "C" bool ue_validate_globals() {
     if (!g_gnames || !g_guobj) return false;
     uintptr_t blocks = get_gnames_blocks();
@@ -231,6 +253,7 @@ extern "C" bool ue_validate_globals() {
     if (!fname_decode(blk + off, nm, sizeof(nm))) return false;
     return strcmp(nm, "Class") == 0 || strcmp(nm, "Object") == 0 || strncmp(nm, "Default__", 9) == 0;
 }
+
 static bool w2s(const float* w, const float* cp, const float* cr, float fov,
                 int sw, int sh, float* out) {
     float dx = w[0] - cp[0], dy = w[1] - cp[1], dz = w[2] - cp[2];
@@ -251,6 +274,7 @@ static bool w2s(const float* w, const float* cp, const float* cr, float fov,
     out[1] = (0.5f - ndcY * 0.5f) * sh;
     return true;
 }
+
 static void aim_delta(const float* rot, const float* tgt, const float* cam,
                       float* dYaw, float* dPitch) {
     float dx = tgt[0] - cam[0], dy = tgt[1] - cam[1], dz = tgt[2] - cam[2];
@@ -263,6 +287,7 @@ static void aim_delta(const float* rot, const float* tgt, const float* cam,
     *dYaw = a;
     *dPitch = b;
 }
+
 static float read_fstring(uintptr_t a, char* out, int max) {
     out[0] = 0;
     uintptr_t ptr = rdv<uintptr_t>(a);
@@ -281,6 +306,7 @@ static float read_fstring(uintptr_t a, char* out, int max) {
     }
     return 0;
 }
+
 extern "C" int ue_fill_players(const float* camPos, const float* camRot, float fov,
                                int sw, int sh, int localTeam, float maxDist,
                                PhantomPlayer* out, int maxOut) {
@@ -348,20 +374,30 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
     }
     return n;
 }
+
 extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
                             int sw, int sh, float maxDist,
                             PhantomLoot* out, int maxOut) {
     static const char* kWeapons[] = { "STExtraWeapon", "STExtraWeaponBase", "WeaponBase", nullptr };
     static const char* kCrates[] = { "STExtraPickUpWrapperActor", "PickUpListWrapperActor",
         "PickUpWrapperActor", nullptr };
-    struct Entry { uintptr_t obj; const char* label; };
+    static const char* kEggs[] = { "Egg", "Lv4Egg", "Level4Egg", nullptr };
+
+    struct Entry { uintptr_t obj; const char* label; int type; };
     std::vector<Entry> entries;
     std::vector<uintptr_t> objs;
+
+    collect_class_any(g_cls_egg, kEggs, objs);
+    for (auto& o : objs) entries.push_back({o, "EGG", 1});
+
+    objs.clear();
     collect_class_any(g_cls_weapon, kWeapons, objs);
-    for (auto& o : objs) entries.push_back({o, "weapon"});
+    for (auto& o : objs) entries.push_back({o, "weapon", 0});
+
     objs.clear();
     collect_class_any(g_cls_crate, kCrates, objs);
-    for (auto& o : objs) entries.push_back({o, "crate"});
+    for (auto& o : objs) entries.push_back({o, "crate", 0});
+
     int n = 0;
     for (auto& e : entries) {
         if (n >= maxOut) break;
@@ -380,11 +416,13 @@ extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
         memset(&l, 0, sizeof(l));
         l.screenX = s[0]; l.screenY = s[1];
         l.distance = dist;
+        l.type = e.type;
         strcpy(l.label, e.label);
         n++;
     }
     return n;
 }
+
 extern "C" int ue_fill_vehicles(const float* camPos, const float* camRot, float fov,
                                 int sw, int sh, float maxDist,
                                 PhantomVehicle* out, int maxOut) {
