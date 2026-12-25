@@ -42,13 +42,16 @@ extern "C" {
 }
 static PhantomShm g_shm_storage;
 static PhantomShm* const g_shm = &g_shm_storage;
-static volatile int   g_running     = 1;
-static volatile int   g_aim_enabled = 0;
-static volatile int   g_aim_target  = 0;
-static volatile float g_aim_fov     = 120.f;
-static volatile int   g_aim_sign    = 1;
-static volatile float g_loot_dist   = 200.f;
-static volatile float g_veh_dist    = 300.f;
+static volatile int   g_running      = 1;
+static volatile int   g_aim_enabled  = 0;
+static volatile int   g_aim_target   = 0;
+static volatile float g_aim_fov      = 120.f;
+static volatile int   g_aim_sign     = 1;
+static volatile float g_loot_dist    = 200.f;
+static volatile float g_veh_dist     = 300.f;
+static volatile float g_aim_max_dist = 60.f;
+static volatile int   g_fov_enabled  = 0;
+static volatile float g_cam_fov_set  = 90.f;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_state_client = -1;
 static char g_sock_ctl[32];
@@ -138,6 +141,7 @@ static void aim_tick() {
     for (int i = 0; i < g_shm->playerCount && i < MAX_PLAYERS; i++) {
         auto& p = g_shm->players[i];
         if (g_shm->aimPlayersOnly && p.isBot) continue;
+        if (p.distance > g_aim_max_dist) continue;
         float dX, dY;
         if (g_aim_target == 0) {
             dX = p.deltaX; dY = p.deltaY;
@@ -257,7 +261,13 @@ static void* main_loop(void*) {
             g_shm->cam = cam;
             phantom_safe_read(cam + 0x454ULL, g_shm->camPos, 12);
             phantom_safe_read(cam + 0x460ULL, g_shm->camRot, 12);
-            g_shm->fov       = rd_f(cam + 0x444ULL, 90.f);
+            if (g_fov_enabled && g_cam_fov_set > 1.f) {
+                float fv = g_cam_fov_set;
+                phantom_safe_write(cam + 0x444ULL, &fv, 4);
+                g_shm->fov = fv;
+            } else {
+                g_shm->fov = rd_f(cam + 0x444ULL, 90.f);
+            }
             g_shm->localTeam = ue_local_team(pc);
         } else {
             g_shm->cam = 0;
@@ -295,7 +305,12 @@ static void* main_loop(void*) {
         int fd = g_state_client;
         if (fd >= 0) {
             ssize_t n = send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            if (n < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    close(fd);
+                    g_state_client = -1;
+                }
+            } else if (n != (ssize_t) sizeof(PhantomShm)) {
                 close(fd);
                 g_state_client = -1;
             }
@@ -330,11 +345,7 @@ static void apply_command(int32_t cmd, float val) {
             }
             break;
         }
-        case 7: {
-            uintptr_t cam = (uintptr_t) g_shm->cam;
-            if (cam) phantom_safe_write(cam + 0x444ULL, &val, 4);
-            break;
-        }
+        case 7:  if (val > 1.f && val < 180.f) g_cam_fov_set = val; break;
         case 8:  if (val > 100.f && val < 10000.f) g_shm->screenW = (int) val; break;
         case 9:  if (val > 100.f && val < 10000.f) g_shm->screenH = (int) val; break;
         case 10: {
@@ -347,6 +358,8 @@ static void apply_command(int32_t cmd, float val) {
         case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
         case 12: if (val > 10.f && val < 1000.f) g_loot_dist = val; break;
         case 13: if (val > 10.f && val < 1000.f) g_veh_dist = val; break;
+        case 15: if (val > 10.f && val < 1000.f) g_aim_max_dist = val; break;
+        case 16: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;
         default: break;
     }
 }
