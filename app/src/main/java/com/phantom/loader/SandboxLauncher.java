@@ -49,8 +49,13 @@ public final class SandboxLauncher {
     }
 
     private static String[] splitsOf(Object o) {
-        if (o instanceof ApplicationInfo) return ((ApplicationInfo) o).splitSourceDirs;
-        if (o instanceof PackageInfo) return ((PackageInfo) o).splitSourceDirs;
+        if (o instanceof ApplicationInfo) {
+            return ((ApplicationInfo) o).splitSourceDirs;
+        }
+        if (o instanceof PackageInfo) {
+            PackageInfo pi = (PackageInfo) o;
+            return pi.applicationInfo != null ? pi.applicationInfo.splitSourceDirs : null;
+        }
         return null;
     }
 
