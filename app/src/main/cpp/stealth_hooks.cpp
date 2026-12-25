@@ -9,21 +9,11 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
-#include <sys/prctl.h>
 #include <link.h>
 #include <elf.h>
 #include <dirent.h>
 #include <cerrno>
 #include "safe_mem.h"
-
-#ifndef PR_SET_VMA
-#define PR_SET_VMA 0x53564d41
-#endif
-#ifndef PR_SET_VMA_ANON_NAME
-#define PR_SET_VMA_ANON_NAME 0
-#endif
-
-// -------- path/name filters --------
 
 static bool is_hidden(const char* s) {
     if (!s) return false;
@@ -124,16 +114,12 @@ static int filtered_status_fd() {
     return dst;
 }
 
-// -------- original function pointers --------
-
 static FILE* (*g_orig_fopen)(const char*, const char*) = nullptr;
 static FILE* (*g_orig_fopen64)(const char*, const char*) = nullptr;
 static int   (*g_orig_open)(const char*, int, ...) = nullptr;
 static int   (*g_orig_open64)(const char*, int, ...) = nullptr;
 static int   (*g_orig_openat)(int, const char*, int, ...) = nullptr;
 static DIR*  (*g_orig_opendir)(const char*) = nullptr;
-
-// -------- hooks --------
 
 static FILE* hook_fopen(const char* p, const char* m) {
     if (is_maps_path(p))   { FILE* f = filtered_maps_file(); if (f) return f; }
@@ -184,7 +170,17 @@ static DIR* hook_opendir(const char* p) {
     return g_orig_opendir ? g_orig_opendir(p) : nullptr;
 }
 
-// -------- GOT patching --------
+/* -------- GOT patching via /proc/self/mem (no mprotect) -------- */
+
+static int g_mem_fd = -1;
+
+static bool mem_pwrite(uintptr_t addr, const void* data, size_t n) {
+    if (g_mem_fd < 0) {
+        g_mem_fd = open("/proc/self/mem", O_RDWR);
+        if (g_mem_fd < 0) return false;
+    }
+    return pwrite(g_mem_fd, data, n, (off_t) addr) == (ssize_t) n;
+}
 
 struct GotPatchCtx {
     uintptr_t target;
@@ -228,11 +224,9 @@ static int got_patch_cb(struct dl_phdr_info* info, size_t, void* d) {
             uintptr_t slot_addr = info->dlpi_addr + rel[i].r_offset;
             uintptr_t* slot = (uintptr_t*) slot_addr;
             if (*slot != c->target) continue;
-            uintptr_t page = slot_addr & ~0xFFFULL;
-            if (mprotect((void*) page, 0x1000, PROT_READ | PROT_WRITE) != 0) continue;
-            *slot = (uintptr_t) c->hook;
-            mprotect((void*) page, 0x1000, PROT_READ);
-            c->count++;
+            if (mem_pwrite(slot_addr, &c->hook, sizeof(c->hook))) {
+                c->count++;
+            }
         }
     };
     try_patch(jmprel, jmprel_count);
@@ -247,72 +241,6 @@ static int patch_got_for(uintptr_t target, void* hook) {
     return ctx.count;
 }
 
-// -------- inline hook for dl_iterate_phdr only --------
-
-static int (*g_orig_dl_iterate)(int(*)(struct dl_phdr_info*, size_t, void*), void*) = nullptr;
-
-static void* build_trampoline(void* target) {
-    void* mem = mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mem == MAP_FAILED) return nullptr;
-    memcpy(mem, target, 16);
-    for (int i = 0; i < 4; i++) {
-        uint32_t insn = *(uint32_t*) ((char*) mem + i * 4);
-        if ((insn & 0x7C000000) == 0x14000000
-            || (insn & 0xFF000010) == 0x54000000
-            || (insn & 0x1F000000) == 0x10000000
-            || (insn & 0x3B000000) == 0x18000000) {
-            munmap(mem, 0x1000);
-            return nullptr;
-        }
-    }
-    uintptr_t back = (uintptr_t) target + 16;
-    uintptr_t here = (uintptr_t) mem + 16;
-    int64_t delta = (int64_t) back - (int64_t) here;
-    if (delta < -(1LL << 27) || delta > (1LL << 27)) {
-        munmap(mem, 0x1000);
-        return nullptr;
-    }
-    *(uint32_t*) ((char*) mem + 16) = 0x14000000 | ((uint32_t) ((delta >> 2) & 0x03FFFFFF));
-    if (mprotect(mem, 0x1000, PROT_READ | PROT_EXEC) != 0) {
-        munmap(mem, 0x1000);
-        return nullptr;
-    }
-    __builtin___clear_cache((char*) mem, (char*) ((uintptr_t) mem + 0x1000));
-    prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, mem, 0x1000, "jit-cache");
-    return mem;
-}
-
-static bool install_branch(void* target, void* hook) {
-    int64_t dh = (int64_t) (uintptr_t) hook - (int64_t) (uintptr_t) target;
-    if (dh < -(1LL << 27) || dh > (1LL << 27)) return false;
-    uintptr_t t_page = (uintptr_t) target & ~0xFFFULL;
-    if (mprotect((void*) t_page, 0x2000, PROT_READ | PROT_WRITE) != 0) return false;
-    *(uint32_t*) target = 0x14000000 | ((uint32_t) ((dh >> 2) & 0x03FFFFFF));
-    __builtin___clear_cache((char*) target, (char*) ((uintptr_t) target + 4));
-    mprotect((void*) t_page, 0x2000, PROT_READ | PROT_EXEC);
-    return true;
-}
-
-struct DlCtx {
-    int (*cb)(struct dl_phdr_info*, size_t, void*);
-    void* data;
-};
-
-static int dl_wrap(struct dl_phdr_info* info, size_t sz, void* d) {
-    auto* c = (DlCtx*) d;
-    if (info->dlpi_name && is_hidden(info->dlpi_name)) return 0;
-    return c->cb(info, sz, c->data);
-}
-
-static int hook_dl(int (*cb)(struct dl_phdr_info*, size_t, void*), void* data) {
-    if (!g_orig_dl_iterate) return 0;
-    DlCtx c{ cb, data };
-    return g_orig_dl_iterate(dl_wrap, &c);
-}
-
-// -------- install --------
-
 extern "C" void stealth_hooks_install() {
     g_orig_fopen      = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen");
     g_orig_fopen64    = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen64");
@@ -320,8 +248,6 @@ extern "C" void stealth_hooks_install() {
     g_orig_open64     = (int(*)(const char*, int, ...))       dlsym(RTLD_DEFAULT, "open64");
     g_orig_openat     = (int(*)(int, const char*, int, ...))  dlsym(RTLD_DEFAULT, "openat");
     g_orig_opendir    = (DIR*(*)(const char*))                dlsym(RTLD_DEFAULT, "opendir");
-    g_orig_dl_iterate = (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
-                        dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
 
     if (g_orig_fopen)   patch_got_for((uintptr_t) g_orig_fopen,   (void*) hook_fopen);
     if (g_orig_fopen64) patch_got_for((uintptr_t) g_orig_fopen64, (void*) hook_fopen64);
@@ -329,13 +255,4 @@ extern "C" void stealth_hooks_install() {
     if (g_orig_open64)  patch_got_for((uintptr_t) g_orig_open64,  (void*) hook_open64);
     if (g_orig_openat)  patch_got_for((uintptr_t) g_orig_openat,  (void*) hook_openat);
     if (g_orig_opendir) patch_got_for((uintptr_t) g_orig_opendir, (void*) hook_opendir);
-
-    if (g_orig_dl_iterate) {
-        void* orig_dl = (void*) g_orig_dl_iterate;
-        void* tramp = build_trampoline(orig_dl);
-        if (tramp) {
-            g_orig_dl_iterate = (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*)) tramp;
-            install_branch(orig_dl, (void*) hook_dl);
-        }
-    }
 }
