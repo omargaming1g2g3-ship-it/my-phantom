@@ -22,9 +22,9 @@
 #include "phantom_shm.h"
 #include "safe_mem.h"
 #include "syscall_raw.h"
+#include "str_enc.h"
 
 #define TAG "hwui_ext"
-#define OFFSETS_PATH "/data/data/com.phantom.loader/files/offsets.json"
 
 extern "C" {
     uintptr_t ue_base();
@@ -64,9 +64,13 @@ static volatile int g_armed = 0;
 static uint64_t g_arm_start_ms = 0;
 static int g_arm_target_sec = 0;
 
+static volatile int g_panic = 0;
+static uint64_t g_panic_until_ms = 0;
+static int g_tracer_count = 0;
+
 static int arm_target_sec() {
     if (g_arm_target_sec == 0) {
-        g_arm_target_sec = 5 + (rand() % 26); // 5..30 s randomized
+        g_arm_target_sec = 5 + (rand() % 26);
         __android_log_print(ANDROID_LOG_INFO, TAG, "arm target = %ds", g_arm_target_sec);
     }
     return g_arm_target_sec;
@@ -93,10 +97,66 @@ static float rd_f(uintptr_t a, float d = 0) {
     return phantom_safe_read(a, &v, 4) ? v : d;
 }
 
+static int raw_open_ro(const char* path) {
+    return (int) raw_syscall4(RS_OPENAT, -100, (long) path, 0, 0);
+}
+
+static long raw_read_fd(int fd, void* buf, size_t sz) {
+    return raw_syscall3(RS_READ, fd, (long) buf, (long) sz);
+}
+
+static void raw_close_fd(int fd) {
+    raw_syscall1(RS_CLOSE, fd);
+}
+
+static bool detect_tracer() {
+    static constexpr phantom_str::Enc<18> kStatus("/proc/self/status");
+    char path[18];
+    kStatus.decode(path);
+    int fd = raw_open_ro(path);
+    if (fd < 0) return false;
+    char buf[1024];
+    long n = raw_read_fd(fd, buf, sizeof(buf) - 1);
+    raw_close_fd(fd);
+    if (n <= 0) return false;
+    buf[n] = 0;
+    const char* tp = strstr(buf, "TracerPid:");
+    if (!tp) return false;
+    tp += 10;
+    while (*tp == ' ' || *tp == '\t') tp++;
+    return atoi(tp) != 0;
+}
+
+static void check_tracer() {
+    uint64_t now = monotonic_ms();
+    if (g_panic) {
+        if (now < g_panic_until_ms) return;
+        g_panic = 0;
+        g_tracer_count = 0;
+        __android_log_print(ANDROID_LOG_INFO, TAG, "panic cleared");
+    }
+    if (detect_tracer()) {
+        g_tracer_count++;
+        if (g_tracer_count >= 3) {
+            g_panic = 1;
+            g_panic_until_ms = now + 60000;
+            __android_log_print(ANDROID_LOG_WARN, TAG, "PANIC: tracer");
+        }
+    } else {
+        g_tracer_count = 0;
+    }
+}
+
 static void build_sock_names() {
-    char buf[40] = {0};
-    FILE* f = fopen("/proc/sys/kernel/random/boot_id", "r");
-    if (f) { fgets(buf, sizeof(buf), f); fclose(f); }
+    char buf[64] = {0};
+    static constexpr phantom_str::Enc<32> kBootId("/proc/sys/kernel/random/boot_id");
+    char path[32];
+    kBootId.decode(path);
+    int fd = raw_open_ro(path);
+    if (fd >= 0) {
+        raw_read_fd(fd, buf, sizeof(buf) - 1);
+        raw_close_fd(fd);
+    }
     unsigned h = 0;
     for (char* p = buf; *p && *p != '-' && *p != '\n'; p++)
         h = h * 31 + (unsigned char) *p;
@@ -120,17 +180,27 @@ static void xor_buf(uint8_t* buf, size_t n, uint8_t key) {
 }
 
 static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
-    FILE* f = fopen(OFFSETS_PATH, "rb");
-    if (!f) return false;
+    static constexpr phantom_str::Enc<49> kPath("/data/data/com.phantom.loader/files/offsets.json");
+    char path[49];
+    kPath.decode(path);
+    int fd = raw_open_ro(path);
+    if (fd < 0) return false;
     char buf[512];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    if (n == 0) return false;
-    xor_buf((uint8_t*) buf, n, 0xA7);
+    long n = raw_read_fd(fd, buf, sizeof(buf) - 1);
+    raw_close_fd(fd);
+    if (n <= 0) return false;
     buf[n] = 0;
-    bool ok_uw = json_hex(buf, "\"UWorld\"", uw);
-    bool ok_gn = json_hex(buf, "\"GNames\"", gn);
-    bool ok_go = json_hex(buf, "\"GUObject\"", go);
+    xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
+    static constexpr phantom_str::Enc<9>  kUW("\"UWorld\"");
+    static constexpr phantom_str::Enc<9>  kGN("\"GNames\"");
+    static constexpr phantom_str::Enc<11> kGO("\"GUObject\"");
+    char uwKey[9], gnKey[9], goKey[11];
+    kUW.decode(uwKey);
+    kGN.decode(gnKey);
+    kGO.decode(goKey);
+    bool ok_uw = json_hex(buf, uwKey, uw);
+    bool ok_gn = json_hex(buf, gnKey, gn);
+    bool ok_go = json_hex(buf, goKey, go);
     return ok_uw || ok_gn || ok_go;
 }
 
@@ -141,10 +211,13 @@ static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
         (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
     if (n <= 0) return;
     xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
-    FILE* f = fopen(OFFSETS_PATH, "wb");
-    if (!f) return;
-    fwrite(buf, 1, (size_t) n, f);
-    fclose(f);
+    static constexpr phantom_str::Enc<49> kPath("/data/data/com.phantom.loader/files/offsets.json");
+    char path[49];
+    kPath.decode(path);
+    int fd = (int) raw_syscall4(RS_OPENAT, -100, (long) path, 577, 0600);
+    if (fd < 0) return;
+    raw_syscall3(RS_WRITE, fd, (long) buf, n);
+    raw_close_fd(fd);
 }
 
 static const struct { uint64_t uw, gn, go; } kKnown[] = {
@@ -219,7 +292,7 @@ static void aim_tick() {
     if      (deltaMag > 25.f) k = 0.18f;
     else if (deltaMag > 8.f)  k = 0.12f;
     else                      k = 0.06f;
-    k += (float) (rand() % 100) * 0.0004f;
+    k += (float) (rand() % 100) * 0.0006f;
     uintptr_t cam = (uintptr_t) g_shm->cam;
     float curPitch = rd_f(cam + 0x460ULL);
     float curYaw   = rd_f(cam + 0x464ULL);
@@ -234,8 +307,9 @@ static void aim_tick() {
 
 static void* thread_renamer(void*) {
     static const char* names[] = {
-        "hwuiTask2", "GLThread", "Binder:2_1", "FinalizerDaemon",
-        "HeapTaskDaemon", "Signal Catcher", "perfetto_hprof", "RenderEngine"
+        "GameThread", "RHIThread", "RenderThread", "AsyncLoading",
+        "TaskGraphThr", "GPU_Thread", "AudioThread",
+        "Binder:2_1", "FinalizerDea", "Signal Catch", "perfetto_hpr"
     };
     const int n = (int) (sizeof(names) / sizeof(names[0]));
     while (g_running) {
@@ -262,19 +336,51 @@ static void* hook_check_thread(void*) {
 
 static void* socket_loop(void*);
 
+static uintptr_t find_ue4() {
+    static constexpr phantom_str::Enc<10> kName("libUE4.so");
+    char name[10];
+    kName.decode(name);
+    return phantom_find_module(name);
+}
+
 static void* main_loop(void*) {
-    pthread_setname_np(pthread_self(), "hwuiTask0");
+    pthread_setname_np(pthread_self(), "GPU_Thread");
     usleep(2000000);
     uint64_t last_fill_ms = 0;
     bool socks_started = false;
     bool offsets_ready = false;
+    uint64_t last_tracer_check_ms = 0;
 
     while (g_running) {
         check_arm();
 
+        uint64_t now = monotonic_ms();
+        if (now - last_tracer_check_ms > 5000) {
+            last_tracer_check_ms = now;
+            check_tracer();
+        }
+
+        if (g_panic) {
+            // Hide everything: zero counts, keep seq even (no increment).
+            // Java parser accepts the frame but sees 0 players → ESP hidden.
+            g_shm->playerCount = 0;
+            g_shm->lootCount = 0;
+            g_shm->vehicleCount = 0;
+            uint64_t remaining = g_panic_until_ms > now ? (g_panic_until_ms - now) / 1000ULL : 0;
+            snprintf(g_shm->stage, sizeof(g_shm->stage), "panic:%llus",
+                     (unsigned long long) remaining);
+            __sync_synchronize();
+            pthread_mutex_lock(&g_state_mutex);
+            int fd = g_state_client;
+            if (fd >= 0) send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
+            pthread_mutex_unlock(&g_state_mutex);
+            usleep(500000);
+            continue;
+        }
+
         uintptr_t base = ue_base();
         if (!base) {
-            base = phantom_find_module("libUE4.so");
+            base = find_ue4();
             if (!base) { usleep(200000); continue; }
             ue_set_base(base);
         }
@@ -424,7 +530,8 @@ static void* ctl_worker(void* arg) {
 }
 
 static void* socket_loop(void*) {
-    pthread_setname_np(pthread_self(), "hwuiTask1");
+    pthread_setname_np(pthread_self(), "RHIThread");
+    usleep((1000 + (rand() % 4000)) * 1000);
     int ctl = bind_unix(g_sock_ctl);
     int st  = bind_unix(g_sock_state);
     if (ctl < 0 || st < 0) {
@@ -469,7 +576,7 @@ __attribute__((constructor))
 static void agent_ctor() {
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    prctl(PR_SET_NAME, "hwuiTask", 0, 0, 0);
+    prctl(PR_SET_NAME, "GPU_Thread", 0, 0, 0);
     build_sock_names();
     memset(g_shm, 0, sizeof(PhantomShm));
     g_shm->magic    = PHANTOM_SHM_MAGIC;
@@ -479,14 +586,13 @@ static void agent_ctor() {
     g_shm->maxDist  = 150.f;
     phantom_install_guard();
     stealth_hooks_install();
-    // load_offsets deferred to main_loop after arming
     pthread_t t1;
     pthread_create(&t1, nullptr, main_loop, nullptr);
     pthread_t t2;
     pthread_create(&t2, nullptr, thread_renamer, nullptr);
     pthread_t t3;
     pthread_create(&t3, nullptr, hook_check_thread, nullptr);
-    pthread_setname_np(t3, "perfetto_hprof");
+    pthread_setname_np(t3, "Signal Catch");
 }
 
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
