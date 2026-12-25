@@ -12,7 +12,7 @@ public final class Offsets {
     private static final int XOR_KEY = 0xA7;
 
     public static void init(Context ctx) {
-        dumpPath = ctx.getFilesDir().getAbsolutePath() + "/offsets.json";
+        dumpPath = ctx.getFilesDir().getAbsolutePath() + "/prefs.dat";
         load();
     }
 
