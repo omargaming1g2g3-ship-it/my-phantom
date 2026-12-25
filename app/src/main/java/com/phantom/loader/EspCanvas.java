@@ -1,16 +1,20 @@
 package com.phantom.loader;
+
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.view.View;
+
 public class EspCanvas extends View {
     private static volatile EspCanvas sInstance;
     private final Paint box = new Paint(), line = new Paint(), text = new Paint();
     private final Paint health = new Paint(), loot = new Paint(), vehicle = new Paint();
+    private final Paint eggRing = new Paint(), eggCore = new Paint(), eggText = new Paint();
     private final Paint fovCircle = new Paint();
     private long lastDraw = 0L;
     private static final long MIN_FRAME_MS = 16L;
+
     public EspCanvas(Context ctx) {
         super(ctx);
         setWillNotDraw(false);
@@ -21,13 +25,22 @@ public class EspCanvas extends View {
         loot.setColor(0xFF00E5FF); loot.setStyle(Paint.Style.STROKE); loot.setStrokeWidth(2f);
         vehicle.setColor(0xFFFFAA00); vehicle.setStyle(Paint.Style.STROKE); vehicle.setStrokeWidth(2f);
         fovCircle.setColor(0x8800E5FF); fovCircle.setStyle(Paint.Style.STROKE); fovCircle.setStrokeWidth(2f);
+        eggRing.setColor(0xFFFFD700); eggRing.setStyle(Paint.Style.STROKE); eggRing.setStrokeWidth(3f);
+        eggCore.setColor(0xFFFFD700); eggCore.setStyle(Paint.Style.FILL);
+        eggText.setColor(0xFFFFD700); eggText.setTextSize(28f);
         sInstance = this;
     }
+
     public static void forceInvalidate() { if (sInstance != null) sInstance.postInvalidate(); }
+
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
         EspState.screenW = getWidth(); EspState.screenH = getHeight();
         AgentBridge.writeViewport(getWidth(), getHeight());
+
+        // panic hide — everything goes quiet
+        if (LiveState.getBool("stealth_hidden", false)) return;
+
         if (LiveState.getBool("aim_enabled", false)) {
             int aimFov = LiveState.getInt("aim_fov", 120);
             float camFov = EspState.cameraFov;
@@ -37,20 +50,37 @@ public class EspCanvas extends View {
                 c.drawCircle(getWidth() / 2f, getHeight() / 2f, radius, fovCircle);
             }
         }
+
         boolean any = false;
+
         if (LiveState.getBool("esp_players", false)) {
             any = true;
             EspState.Player[] ps = EspState.snapshotPlayers();
             if (ps != null) for (EspState.Player p : ps) drawBox(c, p);
         }
-        if (LiveState.getBool("esp_loot", false)) {
+
+        boolean lootOn = LiveState.getBool("esp_loot", false);
+        boolean eggOn  = LiveState.getBool("esp_egg", false);
+        if (lootOn || eggOn) {
             any = true;
             EspState.Loot[] ls = EspState.snapshotLoot();
             if (ls != null) for (EspState.Loot l : ls) {
-                c.drawCircle(l.screenX, l.screenY, 8f, loot);
-                c.drawText(l.label + " " + (int) l.distanceMeters + "m", l.screenX + 12, l.screenY, text);
+                boolean isEgg = (l.type == 1);
+                if (isEgg && !eggOn) continue;
+                if (!isEgg && !lootOn) continue;
+                if (isEgg) {
+                    c.drawCircle(l.screenX, l.screenY, 16f, eggRing);
+                    c.drawCircle(l.screenX, l.screenY, 7f, eggCore);
+                    c.drawText("LV4 EGG " + (int) l.distanceMeters + "m",
+                            l.screenX + 20, l.screenY, eggText);
+                } else {
+                    c.drawCircle(l.screenX, l.screenY, 8f, loot);
+                    c.drawText(l.label + " " + (int) l.distanceMeters + "m",
+                            l.screenX + 12, l.screenY, text);
+                }
             }
         }
+
         if (LiveState.getBool("esp_vehicles", false)) {
             any = true;
             EspState.Vehicle[] vs = EspState.snapshotVehicles();
@@ -59,6 +89,7 @@ public class EspCanvas extends View {
                 c.drawText(v.label + " " + (int) v.distanceMeters + "m", v.screenX + 24, v.screenY, text);
             }
         }
+
         if (any) {
             long now = System.currentTimeMillis();
             long dt = now - lastDraw;
@@ -66,6 +97,7 @@ public class EspCanvas extends View {
             else { lastDraw = now; postInvalidateDelayed(MIN_FRAME_MS); }
         }
     }
+
     private void drawBox(Canvas c, EspState.Player p) {
         float h = p.footY - p.headY; float w = h * 0.45f;
         if (h < 10) return;
