@@ -1,3 +1,4 @@
+// language: C++, file: app/src/main/cpp/ue.cpp
 #include "phantom_shm.h"
 #include "safe_mem.h"
 #include "str_enc.h"
@@ -11,7 +12,6 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-// Decode-once encrypted string
 #define DSTR(lit) ([]{ \
     static char _b[sizeof(lit)]; \
     static bool _i = false; \
@@ -393,6 +393,8 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
         aim_delta(camRot, head, camPos, &dY, &dP);
         p.deltaX = dY; p.deltaY = dP;
         p.angle = sqrtf(dY * dY + dP * dP);
+        // visible=1 here means "successfully projected to screen"
+        // Real LOS via ProcessEvent->LineOfSightTo is deferred to stage 4 (needs vtable)
         p.visible = 1;
         aim_delta(camRot, chest, camPos, &dY, &dP);
         p.chestDX = dY; p.chestDY = dP;
@@ -423,22 +425,17 @@ extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
         DSTR("Level4Egg"),
         nullptr
     };
-
     struct Entry { uintptr_t obj; const char* label; int type; };
     std::vector<Entry> entries;
     std::vector<uintptr_t> objs;
-
     collect_class_any(g_cls_egg, kEggs, objs);
     for (auto& o : objs) entries.push_back({o, "EGG", 1});
-
     objs.clear();
     collect_class_any(g_cls_weapon, kWeapons, objs);
     for (auto& o : objs) entries.push_back({o, "weapon", 0});
-
     objs.clear();
     collect_class_any(g_cls_crate, kCrates, objs);
     for (auto& o : objs) entries.push_back({o, "crate", 0});
-
     int n = 0;
     for (auto& e : entries) {
         if (n >= maxOut) break;
