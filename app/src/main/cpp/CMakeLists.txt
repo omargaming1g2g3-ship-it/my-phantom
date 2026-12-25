@@ -23,5 +23,15 @@ target_link_libraries(hwui_ext ${log-lib} dl)
 
 target_compile_options(guard PRIVATE -O2 -flto -fvisibility=hidden)
 target_compile_options(hwui_ext PRIVATE -O2 -flto -fvisibility=hidden)
-target_link_options(guard PRIVATE -Wl,--strip-all)
-target_link_options(hwui_ext PRIVATE -Wl,--strip-all)
+
+# 16KB page size compatibility for Android 15/16
+target_link_options(guard PRIVATE
+    -Wl,--strip-all
+    -Wl,-z,max-page-size=16384
+    -Wl,-z,common-page-size=16384
+)
+target_link_options(hwui_ext PRIVATE
+    -Wl,--strip-all
+    -Wl,-z,max-page-size=16384
+    -Wl,-z,common-page-size=16384
+)
