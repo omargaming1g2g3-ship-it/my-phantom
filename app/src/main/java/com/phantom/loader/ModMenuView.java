@@ -148,7 +148,7 @@ public class ModMenuView extends LinearLayout {
         h.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         TextView ver = new TextView(getContext());
-        ver.setText("v2.1");
+        ver.setText("v3.2");
         ver.setTextColor(C_TEXT3);
         ver.setTextSize(10f);
         ver.setPadding(dp(6), dp(2), dp(6), dp(2));
@@ -458,6 +458,7 @@ public class ModMenuView extends LinearLayout {
         addToggle("stealth_hidden", "Panic hide", "Instantly hide ESP + radar");
 
         section("Camera");
+        addToggle("ipad_fov_enabled", "iPad FOV", "Apply custom FOV; off restores default");
         addSeek("ipad_fov", 60, 120, 90, "Camera FOV");
 
         section("Tools");
@@ -473,6 +474,7 @@ public class ModMenuView extends LinearLayout {
             int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
             AgentBridge.setAimTarget(tgt);
         }
+        if (key.equals("ipad_fov_enabled")) AgentBridge.setCameraFovEnabled(on);
         if (key.startsWith("esp_") || key.equals("radar")) {
             EspCanvas.forceInvalidate();
             RadarView.forceInvalidate();
