@@ -164,20 +164,26 @@ static void for_each_object(F fn) {
 
 static uintptr_t g_cls_char = 0, g_cls_pc = 0, g_cls_weapon = 0, g_cls_veh = 0, g_cls_crate = 0, g_cls_egg = 0;
 
-static void collect_class(uintptr_t& cache, const char* want, std::vector<uintptr_t>& out) {
+// exact=true  → strcmp only (for Lv4 egg — must NOT match EggShell etc.)
+// exact=false → prefix match (for characters, weapons — allow subclass names)
+static void collect_class(uintptr_t& cache, const char* want, std::vector<uintptr_t>& out, bool exact) {
+    const size_t wlen = strlen(want);
     for_each_object([&](uintptr_t o) {
         uintptr_t cls = rdv<uintptr_t>(o + 0x10);
         if (!valid_ptr(cls)) return;
         if (cache && cls == cache) { out.push_back(o); return; }
         char nm[64];
         if (!object_name(o, nm, sizeof(nm))) return;
-        if (strstr(nm, want) != nullptr) { cache = cls; out.push_back(o); }
+        bool match = exact ? (strcmp(nm, want) == 0)
+                           : (strncmp(nm, want, wlen) == 0);
+        if (match) { cache = cls; out.push_back(o); }
     });
 }
 
-static void collect_class_any(uintptr_t& cache, const char* const* wants, std::vector<uintptr_t>& out) {
+static void collect_class_any(uintptr_t& cache, const char* const* wants,
+                              std::vector<uintptr_t>& out, bool exact) {
     for (int i = 0; wants[i]; ++i) {
-        collect_class(cache, wants[i], out);
+        collect_class(cache, wants[i], out, exact);
         if (!out.empty()) return;
     }
 }
@@ -201,7 +207,7 @@ extern "C" uintptr_t ue_find_pc() {
         nullptr
     };
     std::vector<uintptr_t> pcs;
-    collect_class_any(g_cls_pc, kPc, pcs);
+    collect_class_any(g_cls_pc, kPc, pcs, false);
     const uintptr_t cands[] = { 0x548ULL, 0x4E8ULL, 0x498ULL };
     for (uintptr_t pc : pcs)
         for (uintptr_t off : cands) {
@@ -329,6 +335,21 @@ static float read_fstring(uintptr_t a, char* out, int max) {
     return 0;
 }
 
+// Stronger bot detection:
+// - empty name = bot
+// - "Bot_" prefix = bot (PUBG standard)
+// - "_Bot" suffix = bot
+// - "Bot" as whole name = bot
+static int detect_bot(const char* name) {
+    if (!name || name[0] == 0) return 1;
+    if (strncmp(name, "Bot_", 4) == 0) return 1;
+    if (strncmp(name, "Bot", 3) == 0 && (name[3] == 0 || name[3] == '_' || name[3] == '1' || name[3] == '0')) return 1;
+    size_t n = strlen(name);
+    if (n >= 4 && strcmp(name + n - 4, "_Bot") == 0) return 1;
+    if (strstr(name, "_Bot_") != nullptr) return 1;
+    return 0;
+}
+
 extern "C" int ue_fill_players(const float* camPos, const float* camRot, float fov,
                                int sw, int sh, int localTeam, float maxDist,
                                PhantomPlayer* out, int maxOut) {
@@ -340,7 +361,7 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
         nullptr
     };
     std::vector<uintptr_t> chs;
-    collect_class_any(g_cls_char, kChars, chs);
+    collect_class_any(g_cls_char, kChars, chs, false);
     int n = 0;
     for (uintptr_t ch : chs) {
         if (n >= maxOut) break;
@@ -386,15 +407,11 @@ extern "C" int ue_fill_players(const float* camPos, const float* camRot, float f
         p.health = (int32_t) hp;
         p.teamId = team;
         read_fstring(ch + 0x960ULL, p.name, 63);
-        int isBot = 0;
-        if (strncmp(p.name, "Bot_", 4) == 0) isBot = 1;
-        p.isBot = isBot;
+        p.isBot = detect_bot(p.name);
         float dY, dP;
         aim_delta(camRot, head, camPos, &dY, &dP);
         p.deltaX = dY; p.deltaY = dP;
         p.angle = sqrtf(dY * dY + dP * dP);
-        // visible=1 here means "successfully projected to screen"
-        // Real LOS via ProcessEvent->LineOfSightTo is deferred to stage 4 (needs vtable)
         p.visible = 1;
         aim_delta(camRot, chest, camPos, &dY, &dP);
         p.chestDX = dY; p.chestDY = dP;
@@ -419,23 +436,32 @@ extern "C" int ue_fill_loot(const float* camPos, const float* camRot, float fov,
         DSTR("PickUpWrapperActor"),
         nullptr
     };
-    const char* kEggs[] = {
-        DSTR("Egg"),
+    // Lv4 ONLY — exact match, no plain "Egg" (which would match EggShell etc.)
+    const char* kEggsLv4[] = {
         DSTR("Lv4Egg"),
         DSTR("Level4Egg"),
+        DSTR("Lv4ArmorEgg"),
+        DSTR("ArmorEggLv4"),
+        DSTR("Level4ArmorEgg"),
+        DSTR("EggLv4"),
+        DSTR("Lv4EggActor"),
         nullptr
     };
     struct Entry { uintptr_t obj; const char* label; int type; };
     std::vector<Entry> entries;
     std::vector<uintptr_t> objs;
-    collect_class_any(g_cls_egg, kEggs, objs);
-    for (auto& o : objs) entries.push_back({o, "EGG", 1});
+
+    collect_class_any(g_cls_egg, kEggsLv4, objs, true);   // exact match — Lv4 only
+    for (auto& o : objs) entries.push_back({o, "LV4 EGG", 1});
+
     objs.clear();
-    collect_class_any(g_cls_weapon, kWeapons, objs);
+    collect_class_any(g_cls_weapon, kWeapons, objs, false);  // prefix — allow subclasses
     for (auto& o : objs) entries.push_back({o, "weapon", 0});
+
     objs.clear();
-    collect_class_any(g_cls_crate, kCrates, objs);
+    collect_class_any(g_cls_crate, kCrates, objs, false);
     for (auto& o : objs) entries.push_back({o, "crate", 0});
+
     int n = 0;
     for (auto& e : entries) {
         if (n >= maxOut) break;
@@ -468,10 +494,11 @@ extern "C" int ue_fill_vehicles(const float* camPos, const float* camRot, float 
         DSTR("STExtraVehicleBase"),
         DSTR("STExtraWheeledVehicle"),
         DSTR("VehicleBase"),
+        DSTR("Vehicle"),
         nullptr
     };
     std::vector<uintptr_t> objs;
-    collect_class_any(g_cls_veh, kVehs, objs);
+    collect_class_any(g_cls_veh, kVehs, objs, false);
     int n = 0;
     for (uintptr_t o : objs) {
         if (n >= maxOut) break;
