@@ -19,6 +19,7 @@ static bool is_hidden(const char* s) {
     if (!s) return false;
     if (strstr(s, "libhwui_ext.so")) return true;
     if (strstr(s, "libguard.so")) return true;
+    if (strstr(s, "/memfd:")) return true;
     return false;
 }
 static bool is_maps_path(const char* p) {
@@ -83,10 +84,10 @@ static bool install_branch(void* target, void* hook) {
     int64_t dh = (int64_t) (uintptr_t) hook - (int64_t) (uintptr_t) target;
     if (dh < -(1LL << 27) || dh > (1LL << 27)) return false;
     uintptr_t t_page = (uintptr_t) target & ~0xFFFULL;
-    if (mprotect((void*) t_page, 0x2000, PROT_READ | PROT_WRITE) != 0) return false;
+    if (mprotect((void*) t_page, 0x1000, PROT_READ | PROT_WRITE) != 0) return false;
     *(uint32_t*) target = 0x14000000 | ((uint32_t) ((dh >> 2) & 0x03FFFFFF));
     __builtin___clear_cache((char*) target, (char*) ((uintptr_t) target + 4));
-    mprotect((void*) t_page, 0x2000, PROT_READ | PROT_EXEC);
+    mprotect((void*) t_page, 0x1000, PROT_READ | PROT_EXEC);
     return true;
 }
 
@@ -115,7 +116,9 @@ static FILE* filtered_maps_file() {
     }
     fclose(sf);
     lseek(dst, 0, SEEK_SET);
-    return fdopen(dst, "r");
+    FILE* rf = fdopen(dst, "r");
+    if (!rf) close(dst);
+    return rf;
 }
 static int filtered_maps_fd() {
     int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", 0, 0);
@@ -149,7 +152,9 @@ static FILE* filtered_status_file() {
     }
     fclose(sf);
     lseek(dst, 0, SEEK_SET);
-    return fdopen(dst, "r");
+    FILE* rf = fdopen(dst, "r");
+    if (!rf) close(dst);
+    return rf;
 }
 static int filtered_status_fd() {
     int src = (int) syscall(__NR_openat, -100, "/proc/self/status", 0, 0);
@@ -198,7 +203,9 @@ static FILE* filtered_net_unix_file() {
     }
     fclose(sf);
     lseek(dst, 0, SEEK_SET);
-    return fdopen(dst, "r");
+    FILE* rf = fdopen(dst, "r");
+    if (!rf) close(dst);
+    return rf;
 }
 static int filtered_net_unix_fd() {
     int src = (int) syscall(__NR_openat, -100, "/proc/self/net/unix", 0, 0);
@@ -217,24 +224,34 @@ static int filtered_net_unix_fd() {
 }
 static void compute_self_range() {
     if (g_self_base) return;
+    // find our library by containing address — not by name
+    uintptr_t my_addr = (uintptr_t) &compute_self_range;
     void* p = dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
     if (!p) return;
     auto raw = (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*)) p;
-    struct Ctx { uintptr_t base, end; } c{0, 0};
+    struct Ctx { uintptr_t my; uintptr_t base, end; } c{my_addr, 0, 0};
     raw([](struct dl_phdr_info* info, size_t, void* d) -> int {
         auto* x = (Ctx*) d;
-        if (!info->dlpi_name || !strstr(info->dlpi_name, "libhwui_ext.so")) return 0;
-        uintptr_t lo = (uintptr_t)-1, hi = 0;
         for (int i = 0; i < info->dlpi_phnum; i++) {
             const auto& ph = info->dlpi_phdr[i];
             if (ph.p_type != PT_LOAD) continue;
             uintptr_t s = (uintptr_t) info->dlpi_addr + ph.p_vaddr;
             uintptr_t e = s + ph.p_memsz;
-            if (s < lo) lo = s;
-            if (e > hi) hi = e;
+            if (x->my >= s && x->my < e) {
+                uintptr_t lo = (uintptr_t)-1, hi = 0;
+                for (int j = 0; j < info->dlpi_phnum; j++) {
+                    const auto& ph2 = info->dlpi_phdr[j];
+                    if (ph2.p_type != PT_LOAD) continue;
+                    uintptr_t s2 = (uintptr_t) info->dlpi_addr + ph2.p_vaddr;
+                    uintptr_t e2 = s2 + ph2.p_memsz;
+                    if (s2 < lo) lo = s2;
+                    if (e2 > hi) hi = e2;
+                }
+                x->base = lo; x->end = hi;
+                return 1;
+            }
         }
-        x->base = lo; x->end = hi;
-        return 1;
+        return 0;
     }, &c);
     g_self_base = c.base;
     g_self_end = c.end;
@@ -261,7 +278,7 @@ static int hook_open(const char* p, int flags, ...) {
     if (flags & (O_CREAT | O_TMPFILE)) {
         va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (!g_call_open) return -1;
+    if (!g_call_open) { errno = ENOSYS; return -1; }
     return g_call_open(p, flags, mode);
 }
 static int hook_open64(const char* p, int flags, ...) {
@@ -272,7 +289,7 @@ static int hook_open64(const char* p, int flags, ...) {
     if (flags & (O_CREAT | O_TMPFILE)) {
         va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (!g_call_open64) return -1;
+    if (!g_call_open64) { errno = ENOSYS; return -1; }
     return g_call_open64(p, flags, mode);
 }
 static int hook_openat(int dirfd, const char* p, int flags, ...) {
