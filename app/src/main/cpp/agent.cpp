@@ -49,8 +49,6 @@ static volatile float g_aim_fov     = 120.f;
 static volatile int   g_aim_sign    = 1;
 static volatile float g_loot_dist   = 200.f;
 static volatile float g_veh_dist    = 300.f;
-static uint64_t       g_aim_last_ms = 0;
-static uint64_t       g_aim_track_ms = 0;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_state_client = -1;
 static char g_sock_ctl[32];
@@ -124,12 +122,19 @@ static void load_offsets() {
         }
     }
 }
+static uint64_t g_aim_acquire_ms = 0;
+static uint64_t g_aim_pause_until = 0;
+static int      g_aim_target_idx = -1;
+static float    g_aim_smooth_dx = 0;
+static float    g_aim_smooth_dy = 0;
 static void aim_tick() {
     if (g_aim_target < 0) return;
-    uint64_t now_ms = monotonic_ms();
+    uint64_t now = monotonic_ms();
+    if (now < g_aim_pause_until) return;
     int best = -1;
     float bestAng = g_aim_fov;
     float bestDX = 0, bestDY = 0;
+    float bestDist = 0;
     for (int i = 0; i < g_shm->playerCount && i < MAX_PLAYERS; i++) {
         auto& p = g_shm->players[i];
         if (g_shm->aimPlayersOnly && p.isBot) continue;
@@ -139,36 +144,61 @@ static void aim_tick() {
         } else if (g_aim_target == 1) {
             dX = p.chestDX; dY = p.chestDY;
         } else {
-            float headAng  = sqrtf(p.deltaX  * p.deltaX  + p.deltaY  * p.deltaY);
-            float chestAng = sqrtf(p.chestDX * p.chestDX + p.chestDY * p.chestDY);
-            if (headAng < chestAng) { dX = p.deltaX;  dY = p.deltaY; }
-            else                    { dX = p.chestDX; dY = p.chestDY; }
+            float hA = sqrtf(p.deltaX * p.deltaX + p.deltaY * p.deltaY);
+            float cA = sqrtf(p.chestDX * p.chestDX + p.chestDY * p.chestDY);
+            if (hA < cA) { dX = p.deltaX;  dY = p.deltaY;  }
+            else         { dX = p.chestDX; dY = p.chestDY; }
         }
         float ang = sqrtf(dX * dX + dY * dY);
-        if (ang < bestAng) { bestAng = ang; best = i; bestDX = dX; bestDY = dY; }
+        if (ang < bestAng) {
+            bestAng = ang; best = i;
+            bestDX = dX; bestDY = dY;
+            bestDist = p.distance;
+        }
     }
-    if (best < 0) { g_aim_last_ms = 0; g_aim_track_ms = 0; return; }
-    if (g_aim_last_ms == 0 || now_ms - g_aim_last_ms > 80) {
-        g_aim_track_ms = now_ms;
+    if (best < 0) {
+        g_aim_target_idx = -1;
+        g_aim_acquire_ms = 0;
+        g_aim_smooth_dx = 0;
+        g_aim_smooth_dy = 0;
+        return;
     }
-    g_aim_last_ms = now_ms;
-    if (now_ms - g_aim_track_ms > 400) return;
-    float deltaMag = sqrtf(bestDX * bestDX + bestDY * bestDY);
-    float k;
-    if      (deltaMag > 25.f) k = 0.18f;
-    else if (deltaMag > 8.f)  k = 0.12f;
-    else                      k = 0.06f;
-    k += (float) (rand() % 100) * 0.0004f;
+    if (best != g_aim_target_idx) {
+        g_aim_target_idx = best;
+        g_aim_acquire_ms = now;
+        g_aim_smooth_dx = bestDX * 0.5f;
+        g_aim_smooth_dy = bestDY * 0.5f;
+        return;
+    }
+    uint64_t reaction = 100 + (rand() % 150);
+    if (now - g_aim_acquire_ms < reaction) return;
+    float dist_factor = 1.0f;
+    if (bestDist > 100.f) dist_factor = 0.7f;
+    if (bestDist > 200.f) dist_factor = 0.5f;
+    if (bestDist > 300.f) dist_factor = 0.3f;
+    float k = 0.15f * dist_factor;
+    g_aim_smooth_dx = g_aim_smooth_dx * (1.f - k) + bestDX * k;
+    g_aim_smooth_dy = g_aim_smooth_dy * (1.f - k) + bestDY * k;
+    float tx = ((rand() % 200) - 100) * 0.0015f;
+    float ty = ((rand() % 200) - 100) * 0.0015f;
+    float step_x = g_aim_smooth_dx + tx;
+    float step_y = g_aim_smooth_dy + ty;
+    float max_step = 2.5f;
+    if (fabsf(step_x) > max_step) step_x = (step_x > 0 ? max_step : -max_step);
+    if (fabsf(step_y) > max_step) step_y = (step_y > 0 ? max_step : -max_step);
     uintptr_t cam = (uintptr_t) g_shm->cam;
     float curPitch = rd_f(cam + 0x460ULL);
     float curYaw   = rd_f(cam + 0x464ULL);
-    float ny = curYaw   + bestDX * (float) g_aim_sign * k;
-    float np = curPitch + bestDY * (float) g_aim_sign * k;
-    float sy = ny - curYaw, sp = np - curPitch;
-    if (fabsf(sy) > 3.f) ny = curYaw   + (sy > 0 ?  3.f : -3.f);
-    if (fabsf(sp) > 3.f) np = curPitch + (sp > 0 ?  3.f : -3.f);
-    phantom_safe_write(cam + 0x460ULL, &np, 4);
-    phantom_safe_write(cam + 0x464ULL, &ny, 4);
+    float newPitch = curPitch + step_y;
+    float newYaw   = curYaw + step_x;
+    phantom_safe_write(cam + 0x460ULL, &newPitch, 4);
+    phantom_safe_write(cam + 0x464ULL, &newYaw, 4);
+    if (now - g_aim_acquire_ms > 350) {
+        g_aim_pause_until = now + 120 + (rand() % 200);
+        g_aim_acquire_ms = now;
+        g_aim_smooth_dx = 0;
+        g_aim_smooth_dy = 0;
+    }
 }
 static void* thread_renamer(void*) {
     static const char* names[] = {
