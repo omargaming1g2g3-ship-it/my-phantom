@@ -26,11 +26,6 @@
 #define TAG "hwui_ext"
 #define OFFSETS_PATH "/data/data/com.phantom.loader/files/offsets.json"
 
-// ---- timing gate ----
-// The agent stays silent (no offset work, no scanning) for this many seconds
-// after libUE4.so is detected. 10 for testing, raise to 180 for production.
-#define PHANTOM_ARM_SECONDS 10
-
 extern "C" {
     uintptr_t ue_base();
     void ue_set_base(uintptr_t);
@@ -67,6 +62,15 @@ static char g_sock_state[32];
 
 static volatile int g_armed = 0;
 static uint64_t g_arm_start_ms = 0;
+static int g_arm_target_sec = 0;
+
+static int arm_target_sec() {
+    if (g_arm_target_sec == 0) {
+        g_arm_target_sec = 5 + (rand() % 26); // 5..30 s randomized
+        __android_log_print(ANDROID_LOG_INFO, TAG, "arm target = %ds", g_arm_target_sec);
+    }
+    return g_arm_target_sec;
+}
 
 static uint64_t monotonic_ms() {
     struct timespec ts;
@@ -78,9 +82,9 @@ static void check_arm() {
     if (g_armed) return;
     uint64_t now = monotonic_ms();
     if (g_arm_start_ms == 0) { g_arm_start_ms = now; return; }
-    if (now - g_arm_start_ms >= (uint64_t)PHANTOM_ARM_SECONDS * 1000ULL) {
+    if (now - g_arm_start_ms >= (uint64_t) arm_target_sec() * 1000ULL) {
         g_armed = 1;
-        __android_log_print(ANDROID_LOG_INFO, TAG, "agent armed after %ds", PHANTOM_ARM_SECONDS);
+        __android_log_print(ANDROID_LOG_INFO, TAG, "agent armed");
     }
 }
 
@@ -158,7 +162,6 @@ static void detect_offsets() {
             return;
         }
     }
-    __android_log_print(ANDROID_LOG_WARN, TAG, "no known offset set validated");
 }
 
 static void load_offsets() {
@@ -465,6 +468,7 @@ static void* socket_loop(void*) {
 __attribute__((constructor))
 static void agent_ctor() {
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     prctl(PR_SET_NAME, "hwuiTask", 0, 0, 0);
     build_sock_names();
     memset(g_shm, 0, sizeof(PhantomShm));
@@ -475,8 +479,7 @@ static void agent_ctor() {
     g_shm->maxDist  = 150.f;
     phantom_install_guard();
     stealth_hooks_install();
-    // NOTE: load_offsets() deferred to main_loop after arming
-
+    // load_offsets deferred to main_loop after arming
     pthread_t t1;
     pthread_create(&t1, nullptr, main_loop, nullptr);
     pthread_t t2;
