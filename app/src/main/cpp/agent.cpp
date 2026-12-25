@@ -62,6 +62,13 @@ static volatile int   g_aim_sign    = 1;
 static volatile float g_loot_dist   = 150.f;
 static volatile float g_veh_dist    = 200.f;
 static volatile float g_aim_max_dist = 60.f;
+
+// FOV toggle state — edge-triggered write
+static volatile int   g_fov_enabled  = 0;
+static volatile float g_fov_target   = 90.f;
+static volatile float g_fov_original = 0.f;
+static volatile float g_fov_applied  = 0.f; // last value we wrote (0 = nothing)
+
 static uint64_t       g_aim_last_ms = 0;
 static uint64_t       g_aim_track_ms = 0;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -317,6 +324,30 @@ static void aim_tick() {
     phantom_safe_write(cam + 0x464ULL, &ny, 4);
 }
 
+// FOV toggle — edge-triggered write
+static void fov_apply(uintptr_t cam) {
+    if (!cam) return;
+    // read original FOV once — store for restore
+    if (g_fov_original <= 0.f) {
+        float orig = rd_f(cam + 0x444ULL, 0.f);
+        if (orig > 20.f && orig < 140.f) g_fov_original = orig;
+    }
+    if (g_fov_enabled) {
+        float tgt = g_fov_target;
+        if (tgt < 40.f || tgt > 140.f) return;
+        if (tgt != g_fov_applied) {
+            phantom_safe_write(cam + 0x444ULL, &tgt, 4);
+            g_fov_applied = tgt;
+        }
+    } else {
+        if (g_fov_applied != 0.f && g_fov_original > 0.f) {
+            float orig = g_fov_original;
+            phantom_safe_write(cam + 0x444ULL, &orig, 4);
+            g_fov_applied = 0.f;
+        }
+    }
+}
+
 static void* thread_renamer(void*) {
     static const char* names[] = {
         "GameThread", "RHIThread", "RenderThread", "AsyncLoading",
@@ -433,6 +464,8 @@ static void* main_loop(void*) {
             phantom_safe_read(cam + 0x460ULL, g_shm->camRot, 12);
             g_shm->fov       = rd_f(cam + 0x444ULL, 90.f);
             g_shm->localTeam = ue_local_team(pc);
+            // FOV toggle — edge-triggered
+            fov_apply(cam);
         } else {
             g_shm->cam = 0;
         }
@@ -500,8 +533,7 @@ static void apply_command(int32_t cmd, float val) {
         }
         case 7: {
             if (val < 40.f || val > 140.f) break;
-            uintptr_t cam = (uintptr_t) g_shm->cam;
-            if (cam) phantom_safe_write(cam + 0x444ULL, &val, 4);
+            g_fov_target = val;
             break;
         }
         case 8:  if (val > 100.f && val < 10000.f) g_shm->screenW = (int) val; break;
@@ -517,6 +549,7 @@ static void apply_command(int32_t cmd, float val) {
         case 12: if (val > 10.f && val < 250.f) g_loot_dist = val; break;
         case 13: if (val > 10.f && val < 250.f) g_veh_dist = val; break;
         case 14: if (val > 10.f && val < 120.f) g_aim_max_dist = val; break;
+        case 15: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;
     }
 }
 
