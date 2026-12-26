@@ -1,4 +1,4 @@
-// language: C++, file: app/src/main/cpp/agent.cpp, target: Android arm64-v8a
+// language: C++, file: app/src/main/cpp/agent.cpp
 #define _GNU_SOURCE
 #include <jni.h>
 #include <pthread.h>
@@ -15,17 +15,30 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdarg>
 #include <cmath>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <atomic>
 #include <android/log.h>
 #include "phantom_shm.h"
 #include "safe_mem.h"
+#include "syscall_raw.h"
+#include "str_enc.h"
 
+#ifndef PHANTOM_DEBUG
+#define PHANTOM_DEBUG 0
+#endif
+
+// 0 = ALL features enabled (ESP + Aimbot + FOV)
+// 1 = ESP-only (no writes to game memory)
+#define PHANTOM_ESP_ONLY 0
+
+#if PHANTOM_DEBUG
 #define TAG "hwui_ext"
+#define PLOG(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#else
+#define PLOG(...) ((void)0)
+#endif
 
 extern "C" {
     uintptr_t ue_base();
@@ -46,34 +59,41 @@ extern "C" {
 
 static PhantomShm g_shm_storage;
 static PhantomShm* const g_shm = &g_shm_storage;
-
-static volatile int   g_running      = 1;
-static volatile int   g_aim_enabled  = 0;
-static volatile int   g_aim_target   = 0;
-static volatile float g_aim_fov      = 15.f;      // FIX: was 120 — half the screen
-static volatile int   g_aim_sign     = 1;
-static volatile float g_loot_dist    = 200.f;
-static volatile float g_veh_dist     = 300.f;
+static volatile int   g_running     = 1;
+static volatile int   g_aim_enabled = 0;
+static volatile int   g_aim_target  = 0;
+static volatile float g_aim_fov     = 45.f;
+static volatile int   g_aim_sign    = 1;
+static volatile float g_loot_dist   = 150.f;
+static volatile float g_veh_dist    = 200.f;
 static volatile float g_aim_max_dist = 60.f;
-static volatile int   g_fov_enabled  = 0;
-static volatile float g_cam_fov_set  = 90.f;
 
+static volatile int   g_fov_enabled  = 0;
+static volatile float g_fov_target   = 90.f;
+static volatile float g_fov_original = 0.f;
+static volatile float g_fov_applied  = 0.f;
+
+static uint64_t       g_aim_last_ms = 0;
+static uint64_t       g_aim_track_ms = 0;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_state_client = -1;
 static char g_sock_ctl[32];
 static char g_sock_state[32];
 
-// Neutral thread-name pool — matches real Android patterns, nothing specific
-static const char* const kThreadNames[] = {
-    "Binder:1_1", "Binder:2_1", "Binder:3_1", "Binder:1_2",
-    "pool-1-thread-1", "pool-1-thread-2", "pool-1-thread-3",
-    "pool-2-thread-1", "pool-2-thread-2",
-    "AsyncTask #1", "AsyncTask #2", "AsyncTask #3",
-};
-static const int kThreadNamesN = (int) (sizeof(kThreadNames) / sizeof(kThreadNames[0]));
-static void pick_thread_name() {
-    int i = (int)((uintptr_t)&i ^ (uintptr_t)time(nullptr)) % kThreadNamesN;
-    pthread_setname_np(pthread_self(), kThreadNames[i]);
+static volatile int g_armed = 0;
+static uint64_t g_arm_start_ms = 0;
+static int g_arm_target_sec = 0;
+
+static volatile int g_panic = 0;
+static uint64_t g_panic_until_ms = 0;
+static int g_tracer_count = 0;
+
+static int arm_target_sec() {
+    if (g_arm_target_sec == 0) {
+        g_arm_target_sec = 5 + (rand() % 26);
+        PLOG("arm target = %ds", g_arm_target_sec);
+    }
+    return g_arm_target_sec;
 }
 
 static uint64_t monotonic_ms() {
@@ -82,15 +102,86 @@ static uint64_t monotonic_ms() {
     return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) ts.tv_nsec / 1000000ULL;
 }
 
+static void check_arm() {
+    if (g_armed) return;
+    uint64_t now = monotonic_ms();
+    if (g_arm_start_ms == 0) { g_arm_start_ms = now; return; }
+    if (now - g_arm_start_ms >= (uint64_t) arm_target_sec() * 1000ULL) {
+        g_armed = 1;
+        PLOG("agent armed");
+    }
+}
+
 static float rd_f(uintptr_t a, float d = 0) {
     float v = 0;
     return phantom_safe_read(a, &v, 4) ? v : d;
 }
 
+static int raw_open_ro(const char* path) {
+    return (int) raw_syscall4(RS_OPENAT, -100, (long) path, 0, 0);
+}
+
+static long raw_read_fd(int fd, void* buf, size_t sz) {
+    return raw_syscall3(RS_READ, fd, (long) buf, (long) sz);
+}
+
+static void raw_close_fd(int fd) {
+    raw_syscall1(RS_CLOSE, fd);
+}
+
+static bool detect_tracer() {
+    static constexpr phantom_str::Enc<18> kStatus("/proc/self/status");
+    char path[18];
+    kStatus.decode(path);
+    int fd = raw_open_ro(path);
+    if (fd < 0) return false;
+    char buf[1024];
+    long n = raw_read_fd(fd, buf, sizeof(buf) - 1);
+    raw_close_fd(fd);
+    if (n <= 0) return false;
+    buf[n] = 0;
+
+    static constexpr phantom_str::Enc<11> kTracerPid("TracerPid:");
+    char tracerKey[11];
+    kTracerPid.decode(tracerKey);
+
+    const char* tp = strstr(buf, tracerKey);
+    if (!tp) return false;
+    tp += 10;
+    while (*tp == ' ' || *tp == '\t') tp++;
+    return atoi(tp) != 0;
+}
+
+static void check_tracer() {
+    uint64_t now = monotonic_ms();
+    if (g_panic) {
+        if (now < g_panic_until_ms) return;
+        g_panic = 0;
+        g_tracer_count = 0;
+        PLOG("panic cleared");
+    }
+    if (detect_tracer()) {
+        g_tracer_count++;
+        if (g_tracer_count >= 3) {
+            g_panic = 1;
+            g_panic_until_ms = now + 60000;
+            PLOG("PANIC: tracer");
+        }
+    } else {
+        g_tracer_count = 0;
+    }
+}
+
 static void build_sock_names() {
-    char buf[40] = {0};
-    FILE* f = fopen("/proc/sys/kernel/random/boot_id", "r");
-    if (f) { fgets(buf, sizeof(buf), f); fclose(f); }
+    char buf[64] = {0};
+    static constexpr phantom_str::Enc<32> kBootId("/proc/sys/kernel/random/boot_id");
+    char path[32];
+    kBootId.decode(path);
+    int fd = raw_open_ro(path);
+    if (fd >= 0) {
+        raw_read_fd(fd, buf, sizeof(buf) - 1);
+        raw_close_fd(fd);
+    }
     unsigned h = 0;
     for (char* p = buf; *p && *p != '-' && *p != '\n'; p++)
         h = h * 31 + (unsigned char) *p;
@@ -98,183 +189,288 @@ static void build_sock_names() {
     snprintf(g_sock_state, sizeof(g_sock_state), "s%08x_s", h);
 }
 
+static bool json_hex(const char* json, const char* key, uint64_t* out) {
+    const char* p = strstr(json, key);
+    if (!p) return false;
+    p = strchr(p, ':'); if (!p) return false;
+    p = strchr(p, '"'); if (!p) return false;
+    p++;
+    if (strncmp(p, "0x", 2) != 0) return false;
+    *out = strtoull(p, nullptr, 16);
+    return *out != 0;
+}
+
+static void xor_buf(uint8_t* buf, size_t n, uint8_t key) {
+    for (size_t i = 0; i < n; i++) buf[i] ^= key;
+}
+
+static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
+    static constexpr phantom_str::Enc<49> kPath("/data/data/com.phantom.loader/files/offsets.json");
+    char path[49];
+    kPath.decode(path);
+    int fd = raw_open_ro(path);
+    if (fd < 0) return false;
+    char buf[512];
+    long n = raw_read_fd(fd, buf, sizeof(buf) - 1);
+    raw_close_fd(fd);
+    if (n <= 0) return false;
+    buf[n] = 0;
+    xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
+    static constexpr phantom_str::Enc<9>  kUW("\"UWorld\"");
+    static constexpr phantom_str::Enc<9>  kGN("\"GNames\"");
+    static constexpr phantom_str::Enc<11> kGO("\"GUObject\"");
+    char uwKey[9], gnKey[9], goKey[11];
+    kUW.decode(uwKey);
+    kGN.decode(gnKey);
+    kGO.decode(goKey);
+    bool ok_uw = json_hex(buf, uwKey, uw);
+    bool ok_gn = json_hex(buf, gnKey, gn);
+    bool ok_go = json_hex(buf, goKey, go);
+    return ok_uw || ok_gn || ok_go;
+}
+
+static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf),
+        "{\"UWorld\":\"0x%llx\",\"GNames\":\"0x%llx\",\"GUObject\":\"0x%llx\"}",
+        (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
+    if (n <= 0) return;
+    xor_buf((uint8_t*) buf, (size_t) n, 0xA7);
+    static constexpr phantom_str::Enc<49> kPath("/data/data/com.phantom.loader/files/offsets.json");
+    char path[49];
+    kPath.decode(path);
+    int fd = (int) raw_syscall4(RS_OPENAT, -100, (long) path, 577, 0600);
+    if (fd < 0) return;
+    raw_syscall3(RS_WRITE, fd, (long) buf, n);
+    raw_close_fd(fd);
+}
+
 static const struct { uint64_t uw, gn, go; } kKnown[] = {
     { 0x10D1B788ULL, 0x89750B0ULL,  0xEB04D00ULL  },
     { 0x10D1B788ULL, 0x75992D4ULL,  0x10259580ULL },
 };
 
-static volatile int g_off_injected = 0;
-static char g_stage_override[64] = {0};
-static std::atomic<uint64_t> g_stage_until_ms{0};
-
-static void set_stage_override(const char* fmt, ...) {
-    char buf[64];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    memcpy(g_stage_override, buf, sizeof(g_stage_override));
-    g_stage_until_ms.store(monotonic_ms() + 3000, std::memory_order_release);
-}
-
 static void detect_offsets() {
     for (const auto& s : kKnown) {
         ue_set_globals(s.uw, s.gn, s.go);
         if (ue_validate_globals()) {
-            __android_log_print(ANDROID_LOG_INFO, TAG,
-                "known-offsets uw=0x%llx gn=0x%llx go=0x%llx",
+            PLOG("detected uw=0x%llx gn=0x%llx go=0x%llx",
                 (unsigned long long) s.uw, (unsigned long long) s.gn, (unsigned long long) s.go);
             return;
         }
     }
-    __android_log_print(ANDROID_LOG_WARN, TAG, "no known offset set validated");
 }
 
 static void load_offsets() {
+    uint64_t uw = 0, gn = 0, go = 0;
+    if (read_offsets_file(&uw, &gn, &go)) {
+        ue_set_globals(uw, gn, go);
+        if (ue_validate_globals()) return;
+    }
     if (!ue_base()) return;
-    if (ue_validate_globals()) return;
     detect_offsets();
     if (ue_validate_globals()) return;
     static int s_dumped = 0;
     if (s_dumped) return;
     s_dumped = 1;
-    uint64_t uw = 0, gn = 0, go = 0;
+    uw = 0; gn = 0; go = 0;
     if (phantom_dump_offsets(&uw, &gn, &go)) {
         ue_set_globals(uw, gn, go);
-        if (ue_validate_globals()) {
-            set_stage_override("dumped:%llx:%llx:%llx",
-                               (unsigned long long) uw,
-                               (unsigned long long) gn,
-                               (unsigned long long) go);
-            __android_log_print(ANDROID_LOG_INFO, TAG,
-                "auto-dumped uw=0x%llx gn=0x%llx go=0x%llx",
-                (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
-        }
+        write_offsets_file(uw, gn, go);
+        PLOG("auto-dumped uw=0x%llx gn=0x%llx go=0x%llx",
+            (unsigned long long) uw, (unsigned long long) gn, (unsigned long long) go);
     }
 }
 
-static uint64_t g_aim_acquire_ms = 0;
-static uint64_t g_aim_pause_until = 0;
-static int      g_aim_target_idx = -1;
-static float    g_aim_smooth_dx = 0;
-static float    g_aim_smooth_dy = 0;
-
+#if !PHANTOM_ESP_ONLY
 static void aim_tick() {
     if (g_aim_target < 0) return;
-    uint64_t now = monotonic_ms();
-    if (now < g_aim_pause_until) return;
-
+    uint64_t now_ms = monotonic_ms();
     int best = -1;
     float bestAng = g_aim_fov;
     float bestDX = 0, bestDY = 0;
-    float bestDist = 0;
-    const float sgn = (float) g_aim_sign;   // FIX: sign now actually used
-
     for (int i = 0; i < g_shm->playerCount && i < MAX_PLAYERS; i++) {
         auto& p = g_shm->players[i];
         if (g_shm->aimPlayersOnly && p.isBot) continue;
         if (p.distance > g_aim_max_dist) continue;
-        if (!p.visible) continue;           // FIX: gate on visibility flag
         float dX, dY;
-        if (g_aim_target == 0) {
-            dX = p.deltaX; dY = p.deltaY;
-        } else if (g_aim_target == 1) {
-            dX = p.chestDX; dY = p.chestDY;
-        } else {
-            float hA = sqrtf(p.deltaX * p.deltaX + p.deltaY * p.deltaY);
-            float cA = sqrtf(p.chestDX * p.chestDX + p.chestDY * p.chestDY);
-            if (hA < cA) { dX = p.deltaX;  dY = p.deltaY;  }
-            else         { dX = p.chestDX; dY = p.chestDY; }
+        if (g_aim_target == 0) { dX = p.deltaX; dY = p.deltaY; }
+        else if (g_aim_target == 1) { dX = p.chestDX; dY = p.chestDY; }
+        else {
+            float headAng  = sqrtf(p.deltaX  * p.deltaX  + p.deltaY  * p.deltaY);
+            float chestAng = sqrtf(p.chestDX * p.chestDX + p.chestDY * p.chestDY);
+            if (headAng < chestAng) { dX = p.deltaX;  dY = p.deltaY; }
+            else                    { dX = p.chestDX; dY = p.chestDY; }
         }
         float ang = sqrtf(dX * dX + dY * dY);
-        if (ang < bestAng) {
-            bestAng = ang; best = i;
-            bestDX = dX; bestDY = dY;
-            bestDist = p.distance;
-        }
+        if (ang < bestAng) { bestAng = ang; best = i; bestDX = dX; bestDY = dY; }
     }
-    if (best < 0) {
-        g_aim_target_idx = -1;
-        g_aim_acquire_ms = 0;
-        g_aim_smooth_dx = 0;
-        g_aim_smooth_dy = 0;
-        return;
+    if (best < 0) { g_aim_last_ms = 0; g_aim_track_ms = 0; return; }
+    if (g_aim_last_ms == 0 || now_ms - g_aim_last_ms > 80) {
+        g_aim_track_ms = now_ms;
     }
-    if (best != g_aim_target_idx) {
-        g_aim_target_idx = best;
-        g_aim_acquire_ms = now;
-        g_aim_smooth_dx = bestDX * 0.5f;
-        g_aim_smooth_dy = bestDY * 0.5f;
-        return;
-    }
-    uint64_t reaction = 100 + (rand() % 150);
-    if (now - g_aim_acquire_ms < reaction) return;
-
-    float dist_factor = 1.0f;
-    if (bestDist > 100.f) dist_factor = 0.7f;
-    if (bestDist > 200.f) dist_factor = 0.5f;
-    if (bestDist > 300.f) dist_factor = 0.3f;
-    float k = 0.15f * dist_factor;
-    g_aim_smooth_dx = g_aim_smooth_dx * (1.f - k) + bestDX * k;
-    g_aim_smooth_dy = g_aim_smooth_dy * (1.f - k) + bestDY * k;
-
-    float tx = ((rand() % 200) - 100) * 0.0015f;
-    float ty = ((rand() % 200) - 100) * 0.0015f;
-    float step_x = g_aim_smooth_dx + tx;
-    float step_y = g_aim_smooth_dy + ty;
-    float max_step = 2.5f;
-    if (fabsf(step_x) > max_step) step_x = (step_x > 0 ? max_step : -max_step);
-    if (fabsf(step_y) > max_step) step_y = (step_y > 0 ? max_step : -max_step);
-
+    g_aim_last_ms = now_ms;
+    if (now_ms - g_aim_track_ms > 400) return;
+    float deltaMag = sqrtf(bestDX * bestDX + bestDY * bestDY);
+    float k;
+    if      (deltaMag > 25.f) k = 0.18f;
+    else if (deltaMag > 8.f)  k = 0.12f;
+    else                      k = 0.06f;
+    k += (float) (rand() % 100) * 0.0006f;
     uintptr_t cam = (uintptr_t) g_shm->cam;
     float curPitch = rd_f(cam + 0x460ULL);
     float curYaw   = rd_f(cam + 0x464ULL);
-    float newPitch = curPitch + step_y * sgn;   // FIX: sign applied
-    float newYaw   = curYaw   + step_x * sgn;
-    bool ok1 = phantom_safe_write(cam + 0x460ULL, &newPitch, 4);
-    bool ok2 = phantom_safe_write(cam + 0x464ULL, &newYaw, 4);
-    if (!ok1 || !ok2) {
-        g_aim_pause_until = now + 500;
-        g_aim_acquire_ms = now;
-        return;
+    float ny = curYaw   + bestDX * (float) g_aim_sign * k;
+    float np = curPitch + bestDY * (float) g_aim_sign * k;
+    float sy = ny - curYaw, sp = np - curPitch;
+    if (fabsf(sy) > 3.f) ny = curYaw   + (sy > 0 ?  3.f : -3.f);
+    if (fabsf(sp) > 3.f) np = curPitch + (sp > 0 ?  3.f : -3.f);
+    phantom_safe_write(cam + 0x460ULL, &np, 4);
+    phantom_safe_write(cam + 0x464ULL, &ny, 4);
+}
+#endif
+
+#if !PHANTOM_ESP_ONLY
+static void fov_apply(uintptr_t cam) {
+    if (!cam) return;
+    if (g_fov_original <= 0.f) {
+        float orig = rd_f(cam + 0x444ULL, 0.f);
+        if (orig > 20.f && orig < 140.f) g_fov_original = orig;
     }
-    if (now - g_aim_acquire_ms > 350) {
-        g_aim_pause_until = now + 120 + (rand() % 200);
-        g_aim_acquire_ms = now;
-        g_aim_smooth_dx = 0;
-        g_aim_smooth_dy = 0;
+    static uint64_t fov_on_ms = 0;
+    if (g_fov_enabled) {
+        float tgt = g_fov_target;
+        if (tgt < 40.f || tgt > 105.f) tgt = 105.f;
+        if (tgt != g_fov_applied) {
+            phantom_safe_write(cam + 0x444ULL, &tgt, 4);
+            g_fov_applied = tgt;
+            fov_on_ms = monotonic_ms();
+        }
+        if (fov_on_ms && monotonic_ms() - fov_on_ms > 3000) {
+            if (g_fov_original > 0.f) {
+                float orig = g_fov_original;
+                phantom_safe_write(cam + 0x444ULL, &orig, 4);
+                g_fov_applied = 0.f;
+                g_fov_enabled = 0;
+            }
+        }
+    } else {
+        if (g_fov_applied != 0.f && g_fov_original > 0.f) {
+            float orig = g_fov_original;
+            phantom_safe_write(cam + 0x444ULL, &orig, 4);
+            g_fov_applied = 0.f;
+        }
     }
 }
+#endif
 
-// Removed: thread_renamer — it rotated to ART thread names every 30s, itself a signal.
-// Removed: hook_check_thread — logs only, no defense.
-// Threads now get one stable name from pick_thread_name() at creation.
+static void* thread_renamer(void*) {
+    static const char* names[] = {
+        "GameThread", "RHIThread", "RenderThread", "AsyncLoading",
+        "TaskGraphThr", "GPU_Thread", "AudioThread",
+        "Binder:2_1", "FinalizerDea", "Signal Catch", "perfetto_hpr"
+    };
+    const int n = (int) (sizeof(names) / sizeof(names[0]));
+    while (g_running) {
+        usleep((15 + (rand() % 45)) * 1000000);
+        int idx = rand() % n;
+        pthread_setname_np(pthread_self(), names[idx]);
+    }
+    return nullptr;
+}
+
+static void* hook_check_thread(void*) {
+    while (g_running) {
+        usleep((20 + (rand() % 30)) * 1000000);
+        void* p = dlsym(RTLD_DEFAULT, "openat");
+        if (p) {
+            uint32_t insn = *(uint32_t*) p;
+            if ((insn & 0x7C000000u) != 0x14000000u) {
+                PLOG("hook openat missing");
+            }
+        }
+    }
+    return nullptr;
+}
 
 static void* socket_loop(void*);
 
+static uintptr_t find_ue4() {
+    static constexpr phantom_str::Enc<10> kName("libUE4.so");
+    char name[10];
+    kName.decode(name);
+    return phantom_find_module(name);
+}
+
 static void* main_loop(void*) {
-    pick_thread_name();
+    pthread_setname_np(pthread_self(), "GPU_Thread");
     usleep(2000000);
     uint64_t last_fill_ms = 0;
     bool socks_started = false;
+    bool offsets_ready = false;
+    uint64_t last_tracer_check_ms = 0;
+
     while (g_running) {
+        check_arm();
+
+        uint64_t now = monotonic_ms();
+        if (now - last_tracer_check_ms > 5000) {
+            last_tracer_check_ms = now;
+            check_tracer();
+        }
+
+        if (g_panic) {
+            g_shm->playerCount = 0;
+            g_shm->lootCount = 0;
+            g_shm->vehicleCount = 0;
+            uint64_t remaining = g_panic_until_ms > now ? (g_panic_until_ms - now) / 1000ULL : 0;
+            snprintf(g_shm->stage, sizeof(g_shm->stage), "panic:%llus",
+                     (unsigned long long) remaining);
+            __sync_synchronize();
+            pthread_mutex_lock(&g_state_mutex);
+            int fd = g_state_client;
+            if (fd >= 0) send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
+            pthread_mutex_unlock(&g_state_mutex);
+            usleep(500000);
+            continue;
+        }
+
         uintptr_t base = ue_base();
         if (!base) {
-            base = phantom_find_module("libUE4.so");
+            base = find_ue4();
             if (!base) { usleep(200000); continue; }
             ue_set_base(base);
-            load_offsets();
         }
         if (!socks_started) {
             socks_started = true;
             pthread_t ts;
             pthread_create(&ts, nullptr, socket_loop, nullptr);
         }
+
         __sync_fetch_and_add(&g_shm->seq, 1);
         __sync_synchronize();
         g_shm->attached   = 1;
         g_shm->agentPid   = getpid();
         g_shm->moduleBase = base;
+
+        if (!g_armed) {
+            uint64_t el = g_arm_start_ms ? (monotonic_ms() - g_arm_start_ms) / 1000ULL : 0;
+            snprintf(g_shm->stage, sizeof(g_shm->stage), "arming:%llus", (unsigned long long) el);
+            __sync_synchronize();
+            __sync_fetch_and_add(&g_shm->seq, 1);
+            pthread_mutex_lock(&g_state_mutex);
+            int fd = g_state_client;
+            if (fd >= 0) send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
+            pthread_mutex_unlock(&g_state_mutex);
+            usleep(500000);
+            continue;
+        }
+
+        if (!offsets_ready) {
+            load_offsets();
+            offsets_ready = true;
+        }
+
         uintptr_t pc  = ue_find_pc_cached();
         uintptr_t cam = ue_cam_cached();
         g_shm->pc = pc;
@@ -282,23 +478,21 @@ static void* main_loop(void*) {
             g_shm->cam = cam;
             phantom_safe_read(cam + 0x454ULL, g_shm->camPos, 12);
             phantom_safe_read(cam + 0x460ULL, g_shm->camRot, 12);
-            if (g_fov_enabled && g_cam_fov_set > 1.f) {
-                float fv = g_cam_fov_set;
-                phantom_safe_write(cam + 0x444ULL, &fv, 4);
-                g_shm->fov = fv;
-            } else {
-                g_shm->fov = rd_f(cam + 0x444ULL, 90.f);
-            }
+            g_shm->fov       = rd_f(cam + 0x444ULL, 90.f);
             g_shm->localTeam = ue_local_team(pc);
+#if !PHANTOM_ESP_ONLY
+            fov_apply(cam);
+#endif
         } else {
             g_shm->cam = 0;
         }
+
         uint64_t now_ms = monotonic_ms();
         if (cam && (now_ms - last_fill_ms >= 50)) {
             last_fill_ms = now_ms;
             int sw = g_shm->screenW > 0 ? g_shm->screenW : 1920;
             int sh = g_shm->screenH > 0 ? g_shm->screenH : 1080;
-            float maxD = g_shm->maxDist > 10.f ? g_shm->maxDist : 400.f;
+            float maxD = g_shm->maxDist > 10.f ? g_shm->maxDist : 150.f;
             g_shm->playerCount  = ue_fill_players(g_shm->camPos, g_shm->camRot, g_shm->fov,
                                                   sw, sh, g_shm->localTeam, maxD,
                                                   g_shm->players, MAX_PLAYERS);
@@ -308,66 +502,67 @@ static void* main_loop(void*) {
                                                    sw, sh, g_veh_dist, g_shm->vehicles, MAX_VEH);
         }
         if (!cam) {
-            g_shm->playerCount  = 0;
-            g_shm->lootCount    = 0;
-            g_shm->vehicleCount = 0;
+            g_shm->playerCount = g_shm->lootCount = g_shm->vehicleCount = 0;
         }
-        uint64_t until = g_stage_until_ms.load(std::memory_order_acquire);
-        if (g_stage_override[0] && monotonic_ms() < until) {
-            snprintf(g_shm->stage, sizeof(g_shm->stage), "%s", g_stage_override);
-        } else {
-            g_stage_override[0] = 0;
-            snprintf(g_shm->stage, sizeof(g_shm->stage), "%s",
-                     pc ? (cam ? "ok" : "no-cam") : "no-pc");
-        }
+        snprintf(g_shm->stage, sizeof(g_shm->stage), "%s",
+                 pc ? (cam ? "ok" : "no-cam") : "no-pc");
         __sync_synchronize();
         __sync_fetch_and_add(&g_shm->seq, 1);
+
         pthread_mutex_lock(&g_state_mutex);
         int fd = g_state_client;
         if (fd >= 0) {
             ssize_t n = send(fd, g_shm, sizeof(PhantomShm), MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (n < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                    close(fd);
-                    g_state_client = -1;
-                }
-            } else if (n != (ssize_t) sizeof(PhantomShm)) {
-                close(fd);
-                g_state_client = -1;
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                close(fd); g_state_client = -1;
             }
         }
         pthread_mutex_unlock(&g_state_mutex);
+
+#if !PHANTOM_ESP_ONLY
         if (g_aim_enabled && cam && g_shm->playerCount > 0) aim_tick();
-        usleep(16000 + (rand() & 0x1FFF));
+#endif
+
+        {
+            uint32_t _s = 16000u + (rand() % 25000u);
+            if ((rand() % 20) == 0) _s += 50000u + (rand() % 150000u);
+            usleep(_s);
+        }
     }
     return nullptr;
 }
 
 static void apply_command(int32_t cmd, float val) {
+#if PHANTOM_ESP_ONLY
+    switch (cmd) {
+        case 1: case 2: case 3: case 5: case 7: case 10: case 14: case 15:
+            return;
+        default:
+            break;
+    }
+#endif
     switch (cmd) {
         case 1:  g_aim_enabled = (val > 0.5f) ? 1 : 0; break;
         case 2:  g_aim_enabled = 0; break;
-        case 3:  if (val >= 1.f && val <= 90.f) g_aim_fov = val; else g_aim_fov = 15.f; break;
-        case 4:  if (val > 10.f && val < 1000.f) g_shm->maxDist = val; break;
+        case 3:  g_aim_fov = (val > 1.f && val < 360.f) ? val : 45.f; break;
+        case 4:  if (val > 10.f && val < 250.f) g_shm->maxDist = val; break;
         case 5:  g_aim_sign = -g_aim_sign; break;
         case 6: {
             uint64_t uw = 0, gn = 0, go = 0;
             if (phantom_dump_offsets(&uw, &gn, &go)) {
                 ue_set_globals(uw, gn, go);
-                if (ue_validate_globals()) {
-                    set_stage_override("dumped:%llx:%llx:%llx",
-                                       (unsigned long long) uw,
-                                       (unsigned long long) gn,
-                                       (unsigned long long) go);
-                } else {
-                    set_stage_override("dump-invalid");
-                }
+                write_offsets_file(uw, gn, go);
+                snprintf(g_shm->stage, sizeof(g_shm->stage), "dumped");
             } else {
-                set_stage_override("dump-failed");
+                snprintf(g_shm->stage, sizeof(g_shm->stage), "dump-failed");
             }
             break;
         }
-        case 7:  if (val >= 80.f && val <= 110.f) g_cam_fov_set = val; break;  // FIX: clamp 80..110
+        case 7: {
+            if (val < 40.f || val > 140.f) break;
+            g_fov_target = val;
+            break;
+        }
         case 8:  if (val > 100.f && val < 10000.f) g_shm->screenW = (int) val; break;
         case 9:  if (val > 100.f && val < 10000.f) g_shm->screenH = (int) val; break;
         case 10: {
@@ -378,23 +573,11 @@ static void apply_command(int32_t cmd, float val) {
             break;
         }
         case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
-        case 12: if (val > 10.f && val < 1000.f) g_loot_dist = val; break;
-        case 13: if (val > 10.f && val < 1000.f) g_veh_dist = val; break;
-        case 15: if (val > 10.f && val < 1000.f) g_aim_max_dist = val; break;  // FIX: actual aim distance
-        case 16: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;                   // FIX: FOV enable flag
-        default: break;
+        case 12: if (val > 10.f && val < 250.f) g_loot_dist = val; break;
+        case 13: if (val > 10.f && val < 250.f) g_veh_dist = val; break;
+        case 14: if (val > 10.f && val < 120.f) g_aim_max_dist = val; break;
+        case 15: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;
     }
-}
-
-static bool read_full(int fd, void* buf, size_t n) {
-    uint8_t* p = (uint8_t*) buf;
-    size_t got = 0;
-    while (got < n) {
-        ssize_t r = read(fd, p + got, n - got);
-        if (r <= 0) return false;
-        got += (size_t) r;
-    }
-    return true;
 }
 
 static int bind_unix(const char* name) {
@@ -411,42 +594,24 @@ static int bind_unix(const char* name) {
 }
 
 static void* ctl_worker(void* arg) {
-    pick_thread_name();
     int c = (int) (intptr_t) arg;
     while (g_running) {
-        int32_t cmd = 0;
-        if (!read_full(c, &cmd, 4)) break;
-        if (cmd == 14) {
-            uint64_t v[3] = {0, 0, 0};
-            if (!read_full(c, &v[0], 8)) break;
-            if (!read_full(c, &v[1], 8)) break;
-            if (!read_full(c, &v[2], 8)) break;
-            if (v[0] == 0 || v[0] >= 0x20000000ULL) continue;
-            if (v[1] == 0 || v[1] >= 0x20000000ULL) continue;
-            if (v[2] == 0 || v[2] >= 0x20000000ULL) continue;
-            if (!ue_validate_globals()) {
-                ue_set_globals(v[0], v[1], v[2]);
-                if (ue_validate_globals()) {
-                    g_off_injected = 1;
-                    __android_log_print(ANDROID_LOG_INFO, TAG, "offsets from UI accepted");
-                }
-            }
-        } else {
-            float val = 0;
-            if (!read_full(c, &val, 4)) break;
-            apply_command(cmd, val);
-        }
+        int32_t cmd = 0; float val = 0;
+        if (read(c, &cmd, 4) != 4) break;
+        if (read(c, &val, 4) != 4) break;
+        apply_command(cmd, val);
     }
     close(c);
     return nullptr;
 }
 
 static void* socket_loop(void*) {
-    pick_thread_name();
+    pthread_setname_np(pthread_self(), "RHIThread");
+    usleep((1000 + (rand() % 4000)) * 1000);
     int ctl = bind_unix(g_sock_ctl);
     int st  = bind_unix(g_sock_state);
     if (ctl < 0 || st < 0) {
-        __android_log_print(ANDROID_LOG_ERROR, TAG, "bind failed ctl=%d st=%d", ctl, st);
+        PLOG("bind failed ctl=%d st=%d", ctl, st);
         close(ctl); close(st);
         return nullptr;
     }
@@ -485,21 +650,34 @@ static void* socket_loop(void*) {
 
 __attribute__((constructor))
 static void agent_ctor() {
+    {
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        unsigned _seed = (unsigned)(_ts.tv_nsec ^ (_ts.tv_sec * 2654435761u))
+                         ^ (unsigned) getpid()
+                         ^ (unsigned)(uintptr_t) &_ts;
+        srand(_seed);
+    }
+
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-    prctl(PR_SET_NAME, "hwuiTask", 0, 0, 0);
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+
     build_sock_names();
     memset(g_shm, 0, sizeof(PhantomShm));
     g_shm->magic    = PHANTOM_SHM_MAGIC;
     g_shm->agentPid = getpid();
     g_shm->screenW  = 1920;
     g_shm->screenH  = 1080;
-    g_shm->maxDist  = 400.f;
+    g_shm->maxDist  = 150.f;
     phantom_install_guard();
     stealth_hooks_install();
-    load_offsets();
     pthread_t t1;
     pthread_create(&t1, nullptr, main_loop, nullptr);
-    pthread_detach(t1);
+    pthread_t t2;
+    pthread_create(&t2, nullptr, thread_renamer, nullptr);
+    pthread_t t3;
+    pthread_create(&t3, nullptr, hook_check_thread, nullptr);
+    pthread_setname_np(t3, "Signal Catch");
 }
 
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
