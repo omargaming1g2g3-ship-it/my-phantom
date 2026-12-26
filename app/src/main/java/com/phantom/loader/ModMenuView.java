@@ -1,4 +1,3 @@
-// language: Java, file: app/src/main/java/com/phantom/loader/ModMenuView.java
 package com.phantom.loader;
 
 import android.content.Context;
@@ -86,7 +85,7 @@ public class ModMenuView extends LinearLayout {
 
     private boolean defaultFor(String key) {
         switch (key) {
-            case "aim_head":          // FIX: was missing → defaulted to false
+            case "aim_head":
             case "aim_enabled":
             case "esp_players":
             case "esp_box":
@@ -444,7 +443,7 @@ public class ModMenuView extends LinearLayout {
 
         section("Tuning");
         addSeek("aim_max_dist", 30, 120, 60, "Aim max distance (m)");
-        addSeek("aim_fov",      5, 90, 15, "FOV °");      // FIX: range 5..90, default 15
+        addSeek("aim_fov",      5, 90, 15, "FOV °");
 
         section("Calibration");
         addAction("Flip aim sign", 0xFF1A1F2E, v -> AgentBridge.flipAimSign());
@@ -460,7 +459,7 @@ public class ModMenuView extends LinearLayout {
 
         section("Camera");
         addToggle("ipad_fov_enabled", "iPad FOV", "Apply custom FOV; off restores default");
-        addSeek("ipad_fov", 80, 110, 90, "Camera FOV");   // FIX: range 80..110 (was 60..120)
+        addSeek("ipad_fov", 80, 110, 90, "Camera FOV");
 
         section("Tools");
         addAction("Dump offsets", 0xFF0A2A5A, v -> AgentBridge.dumpOffsets());
@@ -471,7 +470,7 @@ public class ModMenuView extends LinearLayout {
         if (key.equals("aim_players_only")) AgentBridge.setAimPlayersOnly(on);
         if (key.equals("aim_head") || key.equals("aim_chest")) {
             boolean head = LiveState.getBool("aim_head", true);
-            boolean chest = LiveState.getBool("aim_chest", false);   // FIX: default false
+            boolean chest = LiveState.getBool("aim_chest", false);
             int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
             AgentBridge.setAimTarget(tgt);
         }
