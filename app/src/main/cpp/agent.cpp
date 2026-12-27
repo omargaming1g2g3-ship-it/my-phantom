@@ -14,7 +14,7 @@
 #include <sys/time.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
-#include <dirent.h>          // FIX: DIR, opendir, readdir, struct dirent
+#include <dirent.h>
 #include <time.h>
 #include <cstring>
 #include <cstdio>
@@ -169,7 +169,6 @@ static bool detect_tracer() {
 }
 
 static bool detect_ptrace_traceme() {
-    // FIX: use raw syscall to bypass our own ptrace GOT hook
     long r = raw_syscall4(RS_PTRACE, 0 /*PTRACE_TRACEME*/, 0, 0, 0);
     if (r == -1 && errno == EPERM) return true;
     raw_syscall4(RS_PTRACE, 17 /*PTRACE_DETACH*/, 0, 0, 0);
@@ -177,9 +176,9 @@ static bool detect_ptrace_traceme() {
 }
 
 static bool detect_frida_threads() {
-    // FIX: Enc<15> not Enc<14> — strlen("/proc/self/task") + 1 = 15
-    static constexpr phantom_str::Enc<15> kTaskDir("/proc/self/task");
-    char dir[15]; kTaskDir.decode(dir);
+    // FIX: Enc<16> — strlen("/proc/self/task") + 1 = 16
+    static constexpr phantom_str::Enc<16> kTaskDir("/proc/self/task");
+    char dir[16]; kTaskDir.decode(dir);
     DIR* d = opendir(dir);
     if (!d) return false;
     struct dirent* e;
@@ -234,10 +233,10 @@ static void check_environment() {
         PLOG("panic cleared");
     }
     bool bad = false;
-    if (detect_tracer())      bad = true;
+    if (detect_tracer())         bad = true;
     if (detect_ptrace_traceme()) bad = true;
-    if (detect_frida_threads()) bad = true;
-    if (detect_magisk_maps()) bad = true;
+    if (detect_frida_threads())  bad = true;
+    if (detect_magisk_maps())    bad = true;
 
     if (bad) {
         g_tracer_count++;
@@ -269,7 +268,7 @@ static void build_sock_names() {
     snprintf(g_sock_state, sizeof(g_sock_state), "s%08x_s", h);
 }
 
-/* ---- offsets JSON (unchanged) ---- */
+/* ---- offsets JSON ---- */
 static bool json_hex(const char* json, const char* key, uint64_t* out) {
     const char* p = strstr(json, key);
     if (!p) return false;
@@ -354,7 +353,7 @@ static void load_offsets() {
     }
 }
 
-/* ---- aim_tick (unchanged) ---- */
+/* ---- aim_tick ---- */
 #if !PHANTOM_ESP_ONLY
 static void aim_tick() {
     if (g_aim_target < 0) return;
@@ -441,7 +440,7 @@ static void fov_apply(uintptr_t cam) {
 }
 #endif
 
-/* ---- thread renamer (unchanged) ---- */
+/* ---- thread renamer ---- */
 static void* thread_renamer(void*) {
     static const char* names[] = {
         "GameThread", "RHIThread", "RenderThread", "AsyncLoading",
@@ -478,7 +477,7 @@ static uintptr_t find_ue4() {
     return phantom_find_module(name);
 }
 
-/* ---- main loop (unchanged except check_environment) ---- */
+/* ---- main loop ---- */
 static void* main_loop(void*) {
     pthread_setname_np(pthread_self(), "GPU_Thread");
     usleep(2000000);
@@ -615,7 +614,7 @@ static void* main_loop(void*) {
     return nullptr;
 }
 
-/* ---- apply_command (unchanged) ---- */
+/* ---- apply_command ---- */
 static void apply_command(int32_t cmd, float val) {
 #if PHANTOM_ESP_ONLY
     switch (cmd) {
@@ -678,7 +677,7 @@ static void apply_command(int32_t cmd, float val) {
     }
 }
 
-/* ---- socket_loop (unchanged) ---- */
+/* ---- socket_loop ---- */
 static int bind_unix(const char* name) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -747,7 +746,7 @@ static void* socket_loop(void*) {
     return nullptr;
 }
 
-/* ---- constructor (unchanged except includes ptrace check) ---- */
+/* ---- constructor ---- */
 __attribute__((constructor))
 static void agent_ctor() {
     {
