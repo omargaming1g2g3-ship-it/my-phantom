@@ -71,9 +71,7 @@ public final class AgentBridge {
                 sCtlOut = null;
             }
         }
-        if (sCtlOut == null) {
-            Diag.set("bridge.ctl", "connect_failed");
-        }
+        if (sCtlOut == null) Diag.set("bridge.ctl", "connect_failed");
 
         byte[] buf = new byte[FRAME_SIZE];
         while (true) {
@@ -134,51 +132,27 @@ public final class AgentBridge {
         } catch (Throwable ignored) {}
     }
 
-    // ---- ESP ----
-    public static void setEspEnable(boolean on) { send(1, on ? 1f : 0f); }
-    public static void setMaxDist(int m) { send(4, (float) m); }
-    public static void setLootDist(int m) { send(12, (float) m); }
-    public static void setVehDist(int m) { send(13, (float) m); }
+    public static void setAim(boolean on)              { send(AgentCmd.AIM_ENABLE, on ? 1f : 0f); }
+    public static void setAimFov(float f)              { send(AgentCmd.AIM_FOV, f); }
+    public static void setAimTarget(int t)             { send(AgentCmd.AIM_TARGET, t); }
+    public static void setMaxDist(float m)             { send(AgentCmd.MAX_DIST, m); }
+    public static void setLootDist(float m)            { send(AgentCmd.LOOT_DIST, m); }
+    public static void setVehDist(float m)             { send(AgentCmd.VEH_DIST, m); }
+    public static void setAimMaxDist(float m)          { send(AgentCmd.AIM_MAX_DIST, m); }
+    public static void flipAimSign()                   { send(AgentCmd.FLIP_SIGN, 0f); }
+    public static void dumpOffsets()                   { send(AgentCmd.DUMP, 0f); }
+    public static void setCameraFov(float f)           { send(AgentCmd.CAM_FOV, f); }
+    public static void setCameraFovEnabled(boolean on) { send(AgentCmd.CAM_FOV_ENABLE, on ? 1f : 0f); }
+    public static void setAimPlayersOnly(boolean on)   { send(AgentCmd.AIM_PLAYERS_ONLY, on ? 1f : 0f); }
 
-    // ---- AIM ----
-    public static void setAim(boolean on) { send(1, on ? 1f : 0f); }
-    public static void setAimEnable(boolean on) { setAim(on); }
-    public static void setAimFov(float deg) { send(3, deg); }
-    public static void setAimFov(int deg) { send(3, (float) deg); }
-    public static void setAimTarget(int t) { send(10, (float) t); }
-    public static void setAimPlayersOnly(boolean on) { send(11, on ? 1f : 0f); }
-    public static void setAimMaxDist(int m) {
-        if (m < 10) m = 10;
-        if (m > 400) m = 400;
-        send(AgentCmd.AIM_MAX_DIST, (float) m); // 14
-    }
-    public static void flipAimSign() { send(5, 1f); }
-    public static void flipSign() { send(5, 1f); }
-
-    // ---- Camera FOV ----
-    public static void setCameraFov(int deg) {
-        if (deg < 80) deg = 80;
-        if (deg > 110) deg = 110;
-        send(7, (float) deg);
-    }
-    public static void setCamFov(float deg) { send(7, deg); }
-    public static void setCameraFovEnabled(boolean on) {
-        send(AgentCmd.CAM_FOV_ENABLE, on ? 1f : 0f); // 15
-    }
-
-    // ---- Screen ----
     public static void writeViewport(int w, int h) {
         long now = System.currentTimeMillis();
         if (now - sLastViewportMs < 500) return;
         sLastViewportMs = now;
-        if (w > 100 && w < 10000) send(8, (float) w);
-        if (h > 100 && h < 10000) send(9, (float) h);
+        if (w > 100 && w < 10000) send(AgentCmd.SET_W, (float) w);
+        if (h > 100 && h < 10000) send(AgentCmd.SET_H, (float) h);
     }
 
-    // ---- Misc ----
-    public static void dumpOffsets() { send(6, 1f); }
-
-    // ---- boot_id (prefix only, matches C) ----
     private static String readBootPrefix() {
         try {
             byte[] raw = Files.readAllBytes(Paths.get("/proc/sys/kernel/random/boot_id"));
