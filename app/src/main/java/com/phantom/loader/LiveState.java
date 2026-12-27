@@ -25,7 +25,6 @@ public final class LiveState {
     public static void commitBool(String key) { EncryptedPrefs.putBool(key, getBool(key, false)); }
     public static void commitInt(String key)  { EncryptedPrefs.putInt(key, getInt(key, 0)); }
 
-    /** Called by AgentBridge.parse() for every new PhantomShm frame. */
     public static void update(ByteBuffer b) {
         try {
             b.order(ByteOrder.LITTLE_ENDIAN);
@@ -54,7 +53,6 @@ public final class LiveState {
             EspState.cameraFov = b.getFloat(72);
             EspState.localTeam = b.getInt(76);
 
-            // players at offset 184, stride 152
             if (pCount > 0 && pCount <= 64) {
                 EspState.Player[] ps = new EspState.Player[pCount];
                 for (int i = 0; i < pCount; i++) {
@@ -91,7 +89,6 @@ public final class LiveState {
                 EspState.publishPlayers(new EspState.Player[0]);
             }
 
-            // loot at 9912, stride 48
             if (lCount > 0 && lCount <= 128) {
                 EspState.Loot[] ls = new EspState.Loot[lCount];
                 for (int i = 0; i < lCount; i++) {
@@ -112,7 +109,6 @@ public final class LiveState {
                 EspState.publishLoot(new EspState.Loot[0]);
             }
 
-            // vehicles at 16056, stride 44
             if (vCount > 0 && vCount <= 32) {
                 EspState.Vehicle[] vs = new EspState.Vehicle[vCount];
                 for (int i = 0; i < vCount; i++) {
