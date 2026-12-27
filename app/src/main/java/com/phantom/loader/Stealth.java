@@ -28,7 +28,6 @@ public final class Stealth {
         } catch (Throwable ignored) {}
     }
 
-    /** Used by AgentBridge for background thread names. */
     public static String nextThreadName() {
         return THREAD_POOL[R.nextInt(THREAD_POOL.length)];
     }
