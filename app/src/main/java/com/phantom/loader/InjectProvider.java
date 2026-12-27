@@ -6,7 +6,6 @@ import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.util.Log;
-
 import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
@@ -14,10 +13,10 @@ import java.util.Random;
 
 public class InjectProvider extends ContentProvider {
 
-    private static final String TAG          = "sys_sv";
-    private static final int    MAX_ATTEMPTS = 40;
-    private static final long   POLL_MS      = 700L;
-    private static final long   MAX_JITTER   = 4500L;
+    private static final String TAG = "sys_sv";
+    private static final int MAX_ATTEMPTS = 40;
+    private static final long POLL_MS = 700L;
+    private static final long MAX_JITTER = 4500L;
 
     private static volatile boolean sTriggered = false;
 
