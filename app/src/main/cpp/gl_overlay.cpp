@@ -86,7 +86,7 @@ static inline void circle(float cx, float cy, float rad,
 
 /* 3x5 bitmap font: 0-9 A-Z - _ space : */
 static const char kGChars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-_ :";
-static const unsigned char kGlyph[39][5] = {
+static const unsigned char kGlyph[40][5] = {
     {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7}, {5,5,7,1,1},
     {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1}, {7,5,7,5,7}, {7,5,7,1,7},
     {7,5,7,5,5}, {6,5,6,5,6}, {7,4,4,4,7}, {6,5,5,5,6}, {7,4,7,4,7},
@@ -261,12 +261,12 @@ static void draw_overlay(EGLDisplay dpy, EGLSurface surf) {
         float rcx = w - rc - 20.f, rcy = rc + 20.f;
         circle(rcx, rcy, rc, 0.f, 0.9f, 1.f, 0.8f);
 
-        float yaw = s->camRot[1] * 0.017453292f;   // FIX: camRot[1] = yaw
+        float yaw = s->camRot[1] * 0.017453292f;   // camRot[1] = yaw
         float ca = cosf(yaw), sa = sinf(yaw);
         for (int i = 0; i < s->playerCount && i < MAX_PLAYERS; i++) {
             const PhantomPlayer& p = s->players[i];
-            float dx = p.worldX - s->camPos[0];   // FIX: camPos[0] = x
-            float dy = p.worldY - s->camPos[1];   // FIX: camPos[1] = y
+            float dx = p.worldX - s->camPos[0];   // camPos[0] = x
+            float dy = p.worldY - s->camPos[1];   // camPos[1] = y
             float rx = dx * ca + dy * sa;
             float ry = -dx * sa + dy * ca;
             float px = rcx + (rx / rangeCm) * rc;
