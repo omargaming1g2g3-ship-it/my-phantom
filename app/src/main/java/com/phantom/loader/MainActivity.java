@@ -28,6 +28,9 @@ public class MainActivity extends Activity {
     private String pendingPkg;
     private float d;
 
+    private static final String PKG_GLOBAL = "com.tencent.ig";
+    private static final String PKG_FLASH  = "com.tencent.igfit";
+
     private int dp(float v) { return (int)(v * d + 0.5f); }
 
     @Override protected void onCreate(Bundle b) {
@@ -45,7 +48,6 @@ public class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF05070B);
 
-        // radial glow behind logo
         android.view.View glow = new android.view.View(this);
         GradientDrawable gd = new GradientDrawable();
         gd.setGradientType(GradientDrawable.RADIAL_GRADIENT);
@@ -55,19 +57,6 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(dp(700), dp(700));
         glp.gravity = Gravity.CENTER;
         root.addView(glow, glp);
-
-        // secondary purple glow lower
-        android.view.View glow2 = new android.view.View(this);
-        GradientDrawable gd2 = new GradientDrawable();
-        gd2.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        gd2.setColors(new int[]{0x337C4DFF, 0x007C4DFF});
-        gd2.setGradientRadius(dp(320));
-        glow2.setBackground(gd2);
-        FrameLayout.LayoutParams glp2 = new FrameLayout.LayoutParams(dp(600), dp(600));
-        glp2.gravity = Gravity.BOTTOM | Gravity.END;
-        glp2.rightMargin = -dp(100);
-        glp2.bottomMargin = -dp(100);
-        root.addView(glow2, glp2);
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -92,27 +81,27 @@ public class MainActivity extends Activity {
         col.addView(line, llp);
 
         TextView sub = new TextView(this);
-        sub.setText("NEXT-GEN OVERLAY");
+        sub.setText("SELECT VERSION");
         sub.setTextColor(0xFF4A5468);
         sub.setTextSize(11f);
         sub.setLetterSpacing(0.6f);
-        sub.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        sub.setPadding(0, dp(14), 0, 0);
+        sub.setPadding(0, dp(14), 0, dp(50));
         col.addView(sub);
 
-        android.view.View spacer = new android.view.View(this);
-        col.addView(spacer, new LinearLayout.LayoutParams(1, dp(110)));
+        Button global = makeButton("Global  ·  العالمية");
+        global.setOnClickListener(v -> launchSpecific(PKG_GLOBAL));
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(dp(260), dp(60));
+        gLp.bottomMargin = dp(16);
+        col.addView(global, gLp);
 
-        Button open = makePrimaryButton("افتح اللعبة  ·  Open Game");
-        open.setOnClickListener(v -> pickAndLaunch());
-        LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(dp(260), dp(60));
-        col.addView(open, obLp);
+        Button flash = makeButton("FLASH  ·  الفلاش");
+        flash.setOnClickListener(v -> launchSpecific(PKG_FLASH));
+        col.addView(flash, new LinearLayout.LayoutParams(dp(260), dp(60)));
 
         TextView foot = new TextView(this);
         foot.setText("v1.0  ·  forged by Kai");
         foot.setTextColor(0xFF4A5468);
         foot.setTextSize(10f);
-        foot.setLetterSpacing(0.3f);
         foot.setPadding(0, dp(34), 0, 0);
         col.addView(foot);
 
@@ -123,22 +112,7 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
-    private void showFallbackUi(Throwable t) {
-        try {
-            TextView tv = new TextView(this);
-            tv.setText("PHANTOM\n\nInit error:\n" + t.getClass().getSimpleName()
-                    + "\n" + String.valueOf(t.getMessage()));
-            tv.setTextColor(Color.WHITE);
-            tv.setBackgroundColor(Color.BLACK);
-            tv.setTextSize(16f);
-            tv.setPadding(48, 48, 48, 48);
-            setContentView(tv);
-        } catch (Throwable ignored) {
-            // Last resort — nothing more we can do
-        }
-    }
-
-    private Button makePrimaryButton(String text) {
+    private Button makeButton(String text) {
         Button b = new Button(this);
         b.setText(text);
         b.setTextColor(Color.WHITE);
@@ -159,24 +133,22 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    private void pickAndLaunch() {
-        List<String> pkgs = PhantomApp.findAllPubgPackages(this);
-        if (pkgs.isEmpty()) {
-            Toast.makeText(this, "PUBG not installed", Toast.LENGTH_SHORT).show();
+    private void launchSpecific(String pkg) {
+        if (!isInstalled(pkg)) {
+            Toast.makeText(this, "Not installed: " + pkg, Toast.LENGTH_LONG).show();
             return;
         }
-        if (pkgs.size() == 1) {
-            pendingPkg = pkgs.get(0);
-            checkPermissions();
-            return;
+        pendingPkg = pkg;
+        checkPermissions();
+    }
+
+    private boolean isInstalled(String pkg) {
+        try {
+            getPackageManager().getApplicationInfo(pkg, 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
-        String[] arr = pkgs.toArray(new String[0]);
-        new AlertDialog.Builder(this)
-                .setTitle("اختر نسخة اللعبة")
-                .setItems(arr, (dd, which) -> {
-                    pendingPkg = arr[which];
-                    checkPermissions();
-                }).show();
     }
 
     private void checkPermissions() {
@@ -211,9 +183,8 @@ public class MainActivity extends Activity {
     }
 
     private void startAndLaunch() {
-        if (pendingPkg == null) pendingPkg = PhantomApp.findPubgPackage(this);
         if (pendingPkg == null) {
-            Toast.makeText(this, "PUBG not found", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "No version selected", Toast.LENGTH_SHORT).show();
             return;
         }
         try {
@@ -229,5 +200,18 @@ public class MainActivity extends Activity {
                 "Launch error: " + t.getClass().getSimpleName(),
                 Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void showFallbackUi(Throwable t) {
+        try {
+            TextView tv = new TextView(this);
+            tv.setText("PHANTOM\n\nInit error:\n" + t.getClass().getSimpleName()
+                    + "\n" + String.valueOf(t.getMessage()));
+            tv.setTextColor(Color.WHITE);
+            tv.setBackgroundColor(Color.BLACK);
+            tv.setTextSize(16f);
+            tv.setPadding(48, 48, 48, 48);
+            setContentView(tv);
+        } catch (Throwable ignored) {}
     }
 }
