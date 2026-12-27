@@ -1,56 +1,57 @@
-// language: Java, file: app/src/main/java/com/phantom/loader/PhantomApp.java
 package com.phantom.loader;
 
 import android.app.Application;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.util.Log;
 import java.util.ArrayList;
 import java.util.List;
 
 public class PhantomApp extends Application {
 
+    private static final String TAG = "PhantomApp";
+
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
         try {
-            Object core = top.niunaijun.blackbox.BlackBoxCore.get();
-            java.lang.reflect.Method doAttach = null;
-            for (java.lang.reflect.Method m : core.getClass().getMethods()) {
-                if (m.getName().equals("doAttachBaseContext") && m.getParameterCount() == 2) {
-                    doAttach = m;
-                    break;
-                }
-            }
-            if (doAttach != null) {
-                Class<?> cfgType = doAttach.getParameterTypes()[1];
-                Object cfg = null;
-                if (cfgType.isInterface()) {
-                    cfg = java.lang.reflect.Proxy.newProxyInstance(
-                        cfgType.getClassLoader(), new Class<?>[]{cfgType},
-                        (proxy, fn, args) -> {
-                            if (fn.getName().equals("getHostPackageName")) return base.getPackageName();
-                            Class<?> rt = fn.getReturnType();
-                            if (rt == boolean.class) return false;
-                            if (rt == int.class) return 0;
-                            if (rt == long.class) return 0L;
-                            if (rt == float.class) return 0f;
-                            if (rt == double.class) return 0d;
-                            return null;
-                        });
-                } else {
-                    try {
-                        cfg = cfgType.getDeclaredConstructor().newInstance();
-                        try {
-                            java.lang.reflect.Method setter = cfgType.getMethod("setHostPackageName", String.class);
-                            setter.invoke(cfg, base.getPackageName());
-                        } catch (Throwable ignored2) {}
-                    } catch (Throwable ignored2) { cfg = null; }
-                }
-                if (cfg != null) doAttach.invoke(core, base, cfg);
-            }
-        } catch (Throwable ignored) {}
+            // الطريقة الرسمية لـ BlackBox: doAttachBaseContext(Context, ClientConfiguration)
+            top.niunaijun.blackbox.BlackBoxCore.get().doAttachBaseContext(
+                    base,
+                    new top.niunaijun.blackbox.entity.ClientConfiguration() {
+                        @Override
+                        public String getHostPackageName() {
+                            return base.getPackageName();
+                        }
+                    }
+            );
+        } catch (Throwable t) {
+            Log.e(TAG, "doAttachBaseContext failed", t);
+        }
     }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        try {
+            top.niunaijun.blackbox.BlackBoxCore.get().doCreate();
+        } catch (Throwable t) {
+            Log.e(TAG, "doCreate failed", t);
+        }
+
+        try {
+            NativeGuard.init();
+            Stealth.harden(this);
+            EncryptedPrefs.init(this);
+            Offsets.init(this);
+        } catch (Throwable t) {
+            Log.e(TAG, "init failed", t);
+        }
+    }
+
+    // ... باقي الدوال (isGuestProcessStatic, findAllPubgPackages, ...) تبقى كما هي ...
+}
 
     @Override
     public void onCreate() {
