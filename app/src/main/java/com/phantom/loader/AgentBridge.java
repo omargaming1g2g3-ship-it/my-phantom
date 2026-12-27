@@ -1,13 +1,8 @@
-// language: Java, file: app/src/main/java/com/phantom/loader/AgentBridge.java
-// LocalSocket (SOCK_STREAM) — matches native bind_unix.
-// Socket names use prefix-hash of boot_id (matches C code exactly).
-// Thread name from Stealth pool.
 package com.phantom.loader;
 
 import android.content.Context;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
-
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -44,10 +39,26 @@ public final class AgentBridge {
         }
     }
 
+    public static boolean alive() {
+        try {
+            return sStarted && sStateSock != null && sStateSock.isConnected();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static void stop() {
+        try { if (sStateSock != null) sStateSock.close(); } catch (Throwable ignored) {}
+        try { if (sCtlSock != null) sCtlSock.close(); } catch (Throwable ignored) {}
+        sStateSock = null;
+        sCtlSock = null;
+        sCtlOut = null;
+        sStarted = false;
+    }
+
     private static void runLoop(String statePath, String ctlPath) {
         try { Thread.currentThread().setName(Stealth.nextThreadName()); } catch (Throwable ignored) {}
 
-        // Control channel: connect once, retry on failure.
         for (int attempt = 0; attempt < 30 && sCtlOut == null; attempt++) {
             try {
                 sCtlSock = new LocalSocket();
@@ -60,9 +71,10 @@ public final class AgentBridge {
                 sCtlOut = null;
             }
         }
-        if (sCtlOut == null) Diag.set("bridge.ctl", "connect_failed");
+        if (sCtlOut == null) {
+            Diag.set("bridge.ctl", "connect_failed");
+        }
 
-        // State channel: keep one connection alive, reconnect on EOF.
         byte[] buf = new byte[FRAME_SIZE];
         while (true) {
             try {
@@ -95,7 +107,9 @@ public final class AgentBridge {
                 if (r <= 0) return got;
                 got += r;
             }
-        } catch (Throwable t) { return got; }
+        } catch (Throwable t) {
+            return got;
+        }
         return got;
     }
 
@@ -105,7 +119,9 @@ public final class AgentBridge {
         int seq = b.getInt(4);
         if (seq == sLastSeq) return;
         sLastSeq = seq;
-        try { LiveState.update(b); } catch (Throwable ignored) {}
+        try {
+            LiveState.update(b);
+        } catch (Throwable ignored) {}
     }
 
     private static void send(int cmd, float value) {
@@ -114,31 +130,30 @@ public final class AgentBridge {
             ByteBuffer pkt = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
             pkt.putInt(cmd);
             pkt.putFloat(value);
-            pkt.flip();
             sCtlOut.write(pkt.array());
         } catch (Throwable ignored) {}
     }
 
     // ---- ESP ----
-    public static void setEspEnable(boolean on)     { send(1, on ? 1f : 0f); }
-    public static void setMaxDist(int m)            { send(4, (float) m); }
-    public static void setLootDist(int m)           { send(12, (float) m); }
-    public static void setVehDist(int m)            { send(13, (float) m); }
+    public static void setEspEnable(boolean on) { send(1, on ? 1f : 0f); }
+    public static void setMaxDist(int m) { send(4, (float) m); }
+    public static void setLootDist(int m) { send(12, (float) m); }
+    public static void setVehDist(int m) { send(13, (float) m); }
 
     // ---- AIM ----
-    public static void setAim(boolean on)           { send(1, on ? 1f : 0f); }
-    public static void setAimEnable(boolean on)     { setAim(on); }
-    public static void setAimFov(float deg)         { send(3, deg); }
-    public static void setAimFov(int deg)           { send(3, (float) deg); }
-    public static void setAimTarget(int t)          { send(10, (float) t); }
-    public static void setAimPlayersOnly(boolean on){ send(11, on ? 1f : 0f); }
+    public static void setAim(boolean on) { send(1, on ? 1f : 0f); }
+    public static void setAimEnable(boolean on) { setAim(on); }
+    public static void setAimFov(float deg) { send(3, deg); }
+    public static void setAimFov(int deg) { send(3, (float) deg); }
+    public static void setAimTarget(int t) { send(10, (float) t); }
+    public static void setAimPlayersOnly(boolean on) { send(11, on ? 1f : 0f); }
     public static void setAimMaxDist(int m) {
         if (m < 10) m = 10;
         if (m > 400) m = 400;
-        send(15, (float) m);
+        send(AgentCmd.AIM_MAX_DIST, (float) m); // 14
     }
-    public static void flipAimSign()                { send(5, 1f); }
-    public static void flipSign()                   { send(5, 1f); }
+    public static void flipAimSign() { send(5, 1f); }
+    public static void flipSign() { send(5, 1f); }
 
     // ---- Camera FOV ----
     public static void setCameraFov(int deg) {
@@ -146,8 +161,10 @@ public final class AgentBridge {
         if (deg > 110) deg = 110;
         send(7, (float) deg);
     }
-    public static void setCamFov(float deg)         { send(7, deg); }
-    public static void setCameraFovEnabled(boolean on) { send(16, on ? 1f : 0f); }
+    public static void setCamFov(float deg) { send(7, deg); }
+    public static void setCameraFovEnabled(boolean on) {
+        send(AgentCmd.CAM_FOV_ENABLE, on ? 1f : 0f); // 15
+    }
 
     // ---- Screen ----
     public static void writeViewport(int w, int h) {
@@ -159,7 +176,7 @@ public final class AgentBridge {
     }
 
     // ---- Misc ----
-    public static void dumpOffsets()                { send(6, 1f); }
+    public static void dumpOffsets() { send(6, 1f); }
 
     // ---- boot_id (prefix only, matches C) ----
     private static String readBootPrefix() {
