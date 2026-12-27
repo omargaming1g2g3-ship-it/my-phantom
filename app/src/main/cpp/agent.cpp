@@ -333,6 +333,10 @@ static void aim_tick() {
 #if !PHANTOM_ESP_ONLY
 static void fov_apply(uintptr_t cam) {
     if (!cam) return;
+    // kFovHoldMs = 0  -> keep the FOV while the toggle is ON (default)
+    // kFovHoldMs > 0  -> "pulse" mode: revert after N ms (more stealthy, feature stops after N ms)
+    const uint64_t kFovHoldMs = 0;
+
     if (g_fov_original <= 0.f) {
         float orig = rd_f(cam + 0x444ULL, 0.f);
         if (orig > 20.f && orig < 140.f) g_fov_original = orig;
@@ -340,13 +344,16 @@ static void fov_apply(uintptr_t cam) {
     static uint64_t fov_on_ms = 0;
     if (g_fov_enabled) {
         float tgt = g_fov_target;
-        if (tgt < 40.f || tgt > 105.f) tgt = 105.f;
-        if (tgt != g_fov_applied) {
+        if (tgt < 80.f || tgt > 110.f) tgt = 110.f;
+        float cur = rd_f(cam + 0x444ULL, 0.f);
+        if (cur != tgt) {
             phantom_safe_write(cam + 0x444ULL, &tgt, 4);
+        }
+        if (tgt != g_fov_applied) {
             g_fov_applied = tgt;
             fov_on_ms = monotonic_ms();
         }
-        if (fov_on_ms && monotonic_ms() - fov_on_ms > 3000) {
+        if (kFovHoldMs > 0 && fov_on_ms && monotonic_ms() - fov_on_ms > kFovHoldMs) {
             if (g_fov_original > 0.f) {
                 float orig = g_fov_original;
                 phantom_safe_write(cam + 0x444ULL, &orig, 4);
@@ -535,7 +542,7 @@ static void* main_loop(void*) {
 static void apply_command(int32_t cmd, float val) {
 #if PHANTOM_ESP_ONLY
     switch (cmd) {
-        case 1: case 2: case 3: case 5: case 7: case 10: case 14: case 15:
+        case 1: case 2: case 3: case 5: case 7: case 10: case 14: case 15: case 16:
             return;
         default:
             break;
@@ -559,7 +566,7 @@ static void apply_command(int32_t cmd, float val) {
             break;
         }
         case 7: {
-            if (val < 40.f || val > 140.f) break;
+            if (val < 80.f || val > 110.f) break;
             g_fov_target = val;
             break;
         }
@@ -575,8 +582,9 @@ static void apply_command(int32_t cmd, float val) {
         case 11: g_shm->aimPlayersOnly = (val > 0.5f) ? 1 : 0; break;
         case 12: if (val > 10.f && val < 250.f) g_loot_dist = val; break;
         case 13: if (val > 10.f && val < 250.f) g_veh_dist = val; break;
-        case 14: if (val > 10.f && val < 120.f) g_aim_max_dist = val; break;
-        case 15: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;
+        case 15: if (val > 10.f && val < 400.f) g_aim_max_dist = val; break;
+        case 16: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;
+        default: break;
     }
 }
 
