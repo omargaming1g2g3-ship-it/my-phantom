@@ -21,7 +21,6 @@ public final class AgentBridge {
     public static final int FRAME_SIZE = 17464;
     private static final int MAGIC = 0x5048414E;
 
-    // ---- PhantomShm layout — must match app/src/main/cpp/phantom_shm.h ----
     private static final int OFF_MAGIC = 0, OFF_SEQ = 4, OFF_ATTACHED = 8, OFF_PID = 12;
     private static final int OFF_MODULE = 16, OFF_WORLD = 24, OFF_PC = 32, OFF_CAM = 40;
     private static final int OFF_CAMPOS = 48, OFF_CAMROT = 60, OFF_FOV = 72;
@@ -59,6 +58,8 @@ public final class AgentBridge {
             int h = hashBootPrefix(readBootPrefix());
             final String statePath = String.format("s%08x_s", h);
             final String ctlPath = String.format("s%08x_c", h);
+            // FIX #1: set ctl path BEFORE thread starts — UI may call send() immediately.
+            sCtlPath = ctlPath;
             Thread t = new Thread(() -> runLoop(statePath, ctlPath), "bg-worker-1");
             t.setDaemon(true);
             t.start();
@@ -81,7 +82,6 @@ public final class AgentBridge {
         return sLastFrameMs != 0L && (SystemClock.elapsedRealtime() - sLastFrameMs) < 2000L;
     }
 
-    // ------------------------------------------------------------------ loop
     private static void runLoop(String statePath, String ctlPath) {
         sCtlPath = ctlPath;
         byte[] buf = new byte[FRAME_SIZE];
@@ -106,7 +106,7 @@ public final class AgentBridge {
             } catch (Throwable t) {
                 Diag.set("bridge", t.getClass().getSimpleName());
                 closeState();
-                sNeedSync = true; // native restarted? re-push config on next frame
+                sNeedSync = true;
                 try { Thread.sleep(150); } catch (InterruptedException ignored) {}
             }
         }
@@ -132,12 +132,17 @@ public final class AgentBridge {
         return got;
     }
 
-    // --------------------------------------------------------------- parse
     private static void parse(ByteBuffer b) {
         if (b.getInt(OFF_MAGIC) != MAGIC) return;
-        int seq = b.getInt(OFF_SEQ);
-        if (seq == sLastSeq) return;
-        sLastSeq = seq;
+        // FIX #2: double-read seq and reject odd values (half-written frame).
+        int s1, s2, tries = 0;
+        do {
+            if (++tries > 8) return;
+            s1 = b.getInt(OFF_SEQ);
+            s2 = b.getInt(OFF_SEQ);
+        } while (s1 != s2 || (s1 & 1) != 0);
+        if (s1 == sLastSeq) return;
+        sLastSeq = s1;
 
         int pCount = b.getInt(OFF_PCOUNT);
         int lCount = b.getInt(OFF_LCOUNT);
@@ -232,7 +237,6 @@ public final class AgentBridge {
         return new String(tmp, StandardCharsets.UTF_8);
     }
 
-    // ------------------------------------------------------------- control
     private static void tryConnectCtl() {
         String ctlPath = sCtlPath;
         if (ctlPath == null) return;
@@ -282,7 +286,6 @@ public final class AgentBridge {
         if (sNeedSync && sCtlOut != null) pushConfig();
     }
 
-    /** Push every persisted setting to native. Runs on first frame and after every reconnect. */
     private static void pushConfig() {
         if (sCtlOut == null) return;
         long now = SystemClock.elapsedRealtime();
@@ -307,14 +310,11 @@ public final class AgentBridge {
         if (ok) Diag.set("sync", "ok");
     }
 
-    // ------------------------------------------------------------- setters
-    // ESP
     public static void setEspEnable(boolean on) { send(1, on ? 1f : 0f); }
     public static void setMaxDist(int m)   { if (m < 10) m = 10; if (m > 250) m = 250; send(4, (float) m); }
     public static void setLootDist(int m)  { if (m < 10) m = 10; if (m > 250) m = 250; send(12, (float) m); }
     public static void setVehDist(int m)   { if (m < 10) m = 10; if (m > 250) m = 250; send(13, (float) m); }
 
-    // AIM
     public static void setAim(boolean on)         { send(1, on ? 1f : 0f); }
     public static void setAimEnable(boolean on)   { setAim(on); }
     public static void setAimFov(float deg)       { if (deg < 1f) deg = 1f; if (deg > 360f) deg = 360f; send(3, deg); }
@@ -325,13 +325,11 @@ public final class AgentBridge {
     public static void flipAimSign()              { send(5, 1f); }
     public static void flipSign()                 { send(5, 1f); }
 
-    // CAMERA FOV
     public static void setCameraFov(int deg)   { if (deg < 80) deg = 80; if (deg > 110) deg = 110; send(7, (float) deg); }
     public static void setCameraFov(float deg) { if (deg < 80f) deg = 80f; if (deg > 110f) deg = 110f; send(7, deg); }
     public static void setCamFov(float deg)    { setCameraFov(deg); }
     public static void setCameraFovEnabled(boolean on) { send(16, on ? 1f : 0f); }
 
-    // SCREEN
     public static void writeViewport(int w, int h) {
         long now = SystemClock.elapsedRealtime();
         if (now - sLastViewportMs < 500L) return;
@@ -340,10 +338,8 @@ public final class AgentBridge {
         if (h > 100 && h < 10000) send(9, (float) h);
     }
 
-    // MISC
     public static void dumpOffsets() { send(6, 1f); }
 
-    // ---------------------------------------------------------- boot_id hash
     private static String readBootPrefix() {
         try (BufferedReader r = new BufferedReader(new InputStreamReader(
                 new FileInputStream("/proc/sys/kernel/random/boot_id"), StandardCharsets.UTF_8))) {
