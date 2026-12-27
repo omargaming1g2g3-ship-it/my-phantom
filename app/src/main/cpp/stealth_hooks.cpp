@@ -17,9 +17,7 @@
 #include <elf.h>
 #include "safe_mem.h"
 
-// ---- GOT hook implementation ----
-// Based on ur::plthook (smlc666/urhook) and elf-got-patcher (LeoChen-CoreMind)
-// Key: modify GOT pointers only, never .text. Avoids libc hash detection.
+// ---- GOT hook ----
 
 static void** find_got_slot(const char* module_name, const char* symbol) {
     void* handle = dlopen(module_name, RTLD_NOLOAD | RTLD_NOW);
@@ -108,8 +106,7 @@ static bool is_status_path(const char* p) {
     if (strncmp(p, "/proc/", 6) != 0) return false;
     if (strstr(p, "/status") == nullptr) return false;
     if (strncmp(p, "/proc/self/", 11) == 0) return true;
-    char pid[24];
-    snprintf(pid, sizeof(pid), "/proc/%d/", getpid());
+    char pid[24]; snprintf(pid, sizeof(pid), "/proc/%d/", getpid());
     return strncmp(p, pid, strlen(pid)) == 0;
 }
 
@@ -130,8 +127,7 @@ static FILE* filtered_maps_file() {
     while (fgets(line, sizeof(line), sf)) {
         if (!is_hidden(line)) write(dst, line, strlen(line));
     }
-    fclose(sf);
-    lseek(dst, 0, SEEK_SET);
+    fclose(sf); lseek(dst, 0, SEEK_SET);
     FILE* rf = fdopen(dst, "r");
     if (!rf) close(dst);
     return rf;
@@ -146,14 +142,10 @@ static FILE* filtered_status_file() {
     if (!sf) { close(src); close(dst); return nullptr; }
     char line[512];
     while (fgets(line, sizeof(line), sf)) {
-        if (strncmp(line, "TracerPid:", 10) == 0) {
-            write(dst, "TracerPid:\t0\n", 13);
-        } else {
-            write(dst, line, strlen(line));
-        }
+        if (strncmp(line, "TracerPid:", 10) == 0) write(dst, "TracerPid:\t0\n", 13);
+        else write(dst, line, strlen(line));
     }
-    fclose(sf);
-    lseek(dst, 0, SEEK_SET);
+    fclose(sf); lseek(dst, 0, SEEK_SET);
     FILE* rf = fdopen(dst, "r");
     if (!rf) close(dst);
     return rf;
@@ -186,14 +178,13 @@ static FILE* filtered_net_unix_file() {
     while (fgets(line, sizeof(line), sf)) {
         if (!line_has_our_socket(line)) write(dst, line, strlen(line));
     }
-    fclose(sf);
-    lseek(dst, 0, SEEK_SET);
+    fclose(sf); lseek(dst, 0, SEEK_SET);
     FILE* rf = fdopen(dst, "r");
     if (!rf) close(dst);
     return rf;
 }
 
-// ---- Hook wrappers ----
+// ---- Wrappers ----
 
 static FILE* (*orig_fopen)(const char*, const char*) = nullptr;
 static FILE* (*orig_fopen64)(const char*, const char*) = nullptr;
@@ -202,7 +193,7 @@ static int (*orig_open64)(const char*, int, ...) = nullptr;
 static int (*orig_openat)(int, const char*, int, ...) = nullptr;
 
 static FILE* hook_fopen(const char* p, const char* m) {
-    if (is_maps_path(p))   { FILE* f = filtered_maps_file(); if (f) return f; }
+    if (is_maps_path(p)) { FILE* f = filtered_maps_file(); if (f) return f; }
     if (is_status_path(p)) { FILE* f = filtered_status_file(); if (f) return f; }
     if (is_net_unix_path(p)) { FILE* f = filtered_net_unix_file(); if (f) return f; }
     if (!orig_fopen) return nullptr;
@@ -210,7 +201,7 @@ static FILE* hook_fopen(const char* p, const char* m) {
 }
 
 static FILE* hook_fopen64(const char* p, const char* m) {
-    if (is_maps_path(p))   { FILE* f = filtered_maps_file(); if (f) return f; }
+    if (is_maps_path(p)) { FILE* f = filtered_maps_file(); if (f) return f; }
     if (is_status_path(p)) { FILE* f = filtered_status_file(); if (f) return f; }
     if (is_net_unix_path(p)) { FILE* f = filtered_net_unix_file(); if (f) return f; }
     if (!orig_fopen64) return nullptr;
@@ -218,37 +209,31 @@ static FILE* hook_fopen64(const char* p, const char* m) {
 }
 
 static int hook_open(const char* p, int flags, ...) {
-    if (is_maps_path(p))   { FILE* f = filtered_maps_file(); if (f) return fileno(f); }
+    if (is_maps_path(p)) { FILE* f = filtered_maps_file(); if (f) return fileno(f); }
     if (is_status_path(p)) { FILE* f = filtered_status_file(); if (f) return fileno(f); }
     if (is_net_unix_path(p)) { FILE* f = filtered_net_unix_file(); if (f) return fileno(f); }
     int mode = 0;
-    if (flags & (O_CREAT | O_TMPFILE)) {
-        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
-    }
+    if (flags & (O_CREAT | O_TMPFILE)) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
     if (!orig_open) { errno = ENOSYS; return -1; }
     return orig_open(p, flags, mode);
 }
 
 static int hook_open64(const char* p, int flags, ...) {
-    if (is_maps_path(p))   { FILE* f = filtered_maps_file(); if (f) return fileno(f); }
+    if (is_maps_path(p)) { FILE* f = filtered_maps_file(); if (f) return fileno(f); }
     if (is_status_path(p)) { FILE* f = filtered_status_file(); if (f) return fileno(f); }
     if (is_net_unix_path(p)) { FILE* f = filtered_net_unix_file(); if (f) return fileno(f); }
     int mode = 0;
-    if (flags & (O_CREAT | O_TMPFILE)) {
-        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
-    }
+    if (flags & (O_CREAT | O_TMPFILE)) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
     if (!orig_open64) { errno = ENOSYS; return -1; }
     return orig_open64(p, flags, mode);
 }
 
 static int hook_openat(int dirfd, const char* p, int flags, ...) {
-    if (is_maps_path(p))   { FILE* f = filtered_maps_file(); if (f) return fileno(f); }
+    if (is_maps_path(p)) { FILE* f = filtered_maps_file(); if (f) return fileno(f); }
     if (is_status_path(p)) { FILE* f = filtered_status_file(); if (f) return fileno(f); }
     if (is_net_unix_path(p)) { FILE* f = filtered_net_unix_file(); if (f) return fileno(f); }
     int mode = 0;
-    if (flags & (O_CREAT | O_TMPFILE)) {
-        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
-    }
+    if (flags & (O_CREAT | O_TMPFILE)) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
     if (!orig_openat) { errno = ENOSYS; return -1; }
     return orig_openat(dirfd, p, flags, mode);
 }
@@ -256,25 +241,10 @@ static int hook_openat(int dirfd, const char* p, int flags, ...) {
 extern "C" void stealth_hooks_install() {
     const char* targets[] = { "libUE4.so", "libc.so", nullptr };
     for (int i = 0; targets[i]; i++) {
-        if (!orig_fopen) {
-            orig_fopen = (FILE*(*)(const char*, const char*))got_hook_symbol(
-                targets[i], "fopen", (void*)hook_fopen);
-        }
-        if (!orig_fopen64) {
-            orig_fopen64 = (FILE*(*)(const char*, const char*))got_hook_symbol(
-                targets[i], "fopen64", (void*)hook_fopen64);
-        }
-        if (!orig_open) {
-            orig_open = (int(*)(const char*, int, ...))got_hook_symbol(
-                targets[i], "open", (void*)hook_open);
-        }
-        if (!orig_open64) {
-            orig_open64 = (int(*)(const char*, int, ...))got_hook_symbol(
-                targets[i], "open64", (void*)hook_open64);
-        }
-        if (!orig_openat) {
-            orig_openat = (int(*)(int, const char*, int, ...))got_hook_symbol(
-                targets[i], "openat", (void*)hook_openat);
-        }
+        if (!orig_fopen) orig_fopen = (FILE*(*)(const char*, const char*))got_hook_symbol(targets[i], "fopen", (void*)hook_fopen);
+        if (!orig_fopen64) orig_fopen64 = (FILE*(*)(const char*, const char*))got_hook_symbol(targets[i], "fopen64", (void*)hook_fopen64);
+        if (!orig_open) orig_open = (int(*)(const char*, int, ...))got_hook_symbol(targets[i], "open", (void*)hook_open);
+        if (!orig_open64) orig_open64 = (int(*)(const char*, int, ...))got_hook_symbol(targets[i], "open64", (void*)hook_open64);
+        if (!orig_openat) orig_openat = (int(*)(int, const char*, int, ...))got_hook_symbol(targets[i], "openat", (void*)hook_openat);
     }
 }
