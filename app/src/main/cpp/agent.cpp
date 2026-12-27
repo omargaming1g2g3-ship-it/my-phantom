@@ -14,6 +14,7 @@
 #include <sys/time.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
+#include <dirent.h>          // FIX: DIR, opendir, readdir, struct dirent
 #include <time.h>
 #include <cstring>
 #include <cstdio>
@@ -168,16 +169,17 @@ static bool detect_tracer() {
 }
 
 static bool detect_ptrace_traceme() {
-    long r = ptrace(PTRACE_TRACEME, 0, nullptr, nullptr);
+    // FIX: use raw syscall to bypass our own ptrace GOT hook
+    long r = raw_syscall4(RS_PTRACE, 0 /*PTRACE_TRACEME*/, 0, 0, 0);
     if (r == -1 && errno == EPERM) return true;
-    ptrace(PTRACE_DETACH, 0, nullptr, nullptr);
+    raw_syscall4(RS_PTRACE, 17 /*PTRACE_DETACH*/, 0, 0, 0);
     return false;
 }
 
 static bool detect_frida_threads() {
-    // Read /proc/self/task/*/comm via raw syscalls (no libc)
-    static constexpr phantom_str::Enc<14> kTaskDir("/proc/self/task");
-    char dir[14]; kTaskDir.decode(dir);
+    // FIX: Enc<15> not Enc<14> — strlen("/proc/self/task") + 1 = 15
+    static constexpr phantom_str::Enc<15> kTaskDir("/proc/self/task");
+    char dir[15]; kTaskDir.decode(dir);
     DIR* d = opendir(dir);
     if (!d) return false;
     struct dirent* e;
