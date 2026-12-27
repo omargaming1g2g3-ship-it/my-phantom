@@ -7,7 +7,7 @@ import android.view.View;
 public class FovSliderView extends View {
     private final Paint track = new Paint(), knob = new Paint();
     private float value = 90f;
-    private final float min = 60f, max = 120f;
+    private final float min = 80f, max = 110f;
     private volatile boolean dragging = false;
     public FovSliderView(Context ctx) {
         super(ctx);
