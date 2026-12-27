@@ -8,7 +8,6 @@ public final class Diag {
 
     private Diag() {}
 
-    /** Used by AgentBridge to report bridge-stage errors. */
     public static void set(String key, String value) {
         if (key == null) return;
         if (value == null) value = "";
