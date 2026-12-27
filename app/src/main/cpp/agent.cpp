@@ -13,6 +13,7 @@
 #include <sys/select.h>
 #include <sys/time.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <time.h>
 #include <cstring>
 #include <cstdio>
@@ -33,8 +34,6 @@
 #define PHANTOM_DEBUG 0
 #endif
 
-// 0 = ALL features enabled (ESP + Aimbot + FOV)
-// 1 = ESP-only (no writes to game memory)
 #define PHANTOM_ESP_ONLY 0
 
 #if PHANTOM_DEBUG
@@ -67,7 +66,7 @@ static PhantomShm* const g_shm = &g_shm_storage;
 
 extern "C" PhantomShm* phantom_get_shm() { return g_shm; }
 
-// ---- ESP feature flags (read by gl_overlay.cpp) ----
+// ---- ESP feature flags ----
 #define F_PLAYERS (1 << 0)
 #define F_BOX     (1 << 1)
 #define F_NAME    (1 << 2)
@@ -147,6 +146,8 @@ static long raw_read_fd(int fd, void* buf, size_t sz) {
 }
 static void raw_close_fd(int fd) { raw_syscall1(RS_CLOSE, fd); }
 
+/* ---- enhanced tracer / env checks ---- */
+
 static bool detect_tracer() {
     static constexpr phantom_str::Enc<18> kStatus("/proc/self/status");
     char path[18]; kStatus.decode(path);
@@ -166,7 +167,63 @@ static bool detect_tracer() {
     return atoi(tp) != 0;
 }
 
-static void check_tracer() {
+static bool detect_ptrace_traceme() {
+    long r = ptrace(PTRACE_TRACEME, 0, nullptr, nullptr);
+    if (r == -1 && errno == EPERM) return true;
+    ptrace(PTRACE_DETACH, 0, nullptr, nullptr);
+    return false;
+}
+
+static bool detect_frida_threads() {
+    // Read /proc/self/task/*/comm via raw syscalls (no libc)
+    static constexpr phantom_str::Enc<14> kTaskDir("/proc/self/task");
+    char dir[14]; kTaskDir.decode(dir);
+    DIR* d = opendir(dir);
+    if (!d) return false;
+    struct dirent* e;
+    while ((e = readdir(d)) != nullptr) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char path[128];
+        snprintf(path, sizeof(path), "/proc/self/task/%s/comm", e->d_name);
+        int fd = raw_open_ro(path);
+        if (fd < 0) continue;
+        char name[64] = {0};
+        long n = raw_read_fd(fd, name, sizeof(name) - 1);
+        raw_close_fd(fd);
+        if (n <= 0) continue;
+        name[n] = 0;
+        if (strstr(name, "gmain") || strstr(name, "gum-js-loop") ||
+            strstr(name, "pool-frida") || strstr(name, "frida")) {
+            closedir(d);
+            return true;
+        }
+    }
+    closedir(d);
+    return false;
+}
+
+static bool detect_magisk_maps() {
+    static constexpr phantom_str::Enc<16> kMaps("/proc/self/maps");
+    char path[16]; kMaps.decode(path);
+    int fd = raw_open_ro(path);
+    if (fd < 0) return false;
+    char buf[4096];
+    long n;
+    bool found = false;
+    while ((n = raw_read_fd(fd, buf, sizeof(buf) - 1)) > 0) {
+        buf[n] = 0;
+        if (strstr(buf, "magisk") || strstr(buf, "zygisk") ||
+            strstr(buf, "riru") || strstr(buf, "LSPosed") ||
+            strstr(buf, "substrate") || strstr(buf, "kpm")) {
+            found = true;
+            break;
+        }
+    }
+    raw_close_fd(fd);
+    return found;
+}
+
+static void check_environment() {
     uint64_t now = monotonic_ms();
     if (g_panic) {
         if (now < g_panic_until_ms) return;
@@ -174,17 +231,25 @@ static void check_tracer() {
         g_tracer_count = 0;
         PLOG("panic cleared");
     }
-    if (detect_tracer()) {
+    bool bad = false;
+    if (detect_tracer())      bad = true;
+    if (detect_ptrace_traceme()) bad = true;
+    if (detect_frida_threads()) bad = true;
+    if (detect_magisk_maps()) bad = true;
+
+    if (bad) {
         g_tracer_count++;
         if (g_tracer_count >= 3) {
             g_panic = 1;
             g_panic_until_ms = now + 60000;
-            PLOG("PANIC: tracer");
+            PLOG("PANIC: environment");
         }
     } else {
         g_tracer_count = 0;
     }
 }
+
+/* ---- socket names ---- */
 
 static void build_sock_names() {
     char buf[64] = {0};
@@ -202,6 +267,7 @@ static void build_sock_names() {
     snprintf(g_sock_state, sizeof(g_sock_state), "s%08x_s", h);
 }
 
+/* ---- offsets JSON (unchanged) ---- */
 static bool json_hex(const char* json, const char* key, uint64_t* out) {
     const char* p = strstr(json, key);
     if (!p) return false;
@@ -212,11 +278,9 @@ static bool json_hex(const char* json, const char* key, uint64_t* out) {
     *out = strtoull(p, nullptr, 16);
     return *out != 0;
 }
-
 static void xor_buf(uint8_t* buf, size_t n, uint8_t key) {
     for (size_t i = 0; i < n; i++) buf[i] ^= key;
 }
-
 static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
     static constexpr phantom_str::Enc<49> kPath("/data/data/com.phantom.loader/files/offsets.json");
     char path[49]; kPath.decode(path);
@@ -238,7 +302,6 @@ static bool read_offsets_file(uint64_t* uw, uint64_t* gn, uint64_t* go) {
     bool ok_go = json_hex(buf, goKey, go);
     return ok_uw || ok_gn || ok_go;
 }
-
 static void write_offsets_file(uint64_t uw, uint64_t gn, uint64_t go) {
     char buf[512];
     int n = snprintf(buf, sizeof(buf),
@@ -258,7 +321,6 @@ static const struct { uint64_t uw, gn, go; } kKnown[] = {
     { 0x10D1B788ULL, 0x89750B0ULL,  0xEB04D00ULL  },
     { 0x10D1B788ULL, 0x75992D4ULL,  0x10259580ULL },
 };
-
 static void detect_offsets() {
     for (const auto& s : kKnown) {
         ue_set_globals(s.uw, s.gn, s.go);
@@ -269,7 +331,6 @@ static void detect_offsets() {
         }
     }
 }
-
 static void load_offsets() {
     uint64_t uw = 0, gn = 0, go = 0;
     if (read_offsets_file(&uw, &gn, &go)) {
@@ -291,6 +352,7 @@ static void load_offsets() {
     }
 }
 
+/* ---- aim_tick (unchanged) ---- */
 #if !PHANTOM_ESP_ONLY
 static void aim_tick() {
     if (g_aim_target < 0) return;
@@ -343,7 +405,6 @@ static void aim_tick() {
 static void fov_apply(uintptr_t cam) {
     if (!cam) return;
     const uint64_t kFovHoldMs = 0;
-
     if (g_fov_original <= 0.f) {
         float orig = rd_f(cam + 0x444ULL, 0.f);
         if (orig > 20.f && orig < 140.f) g_fov_original = orig;
@@ -378,6 +439,7 @@ static void fov_apply(uintptr_t cam) {
 }
 #endif
 
+/* ---- thread renamer (unchanged) ---- */
 static void* thread_renamer(void*) {
     static const char* names[] = {
         "GameThread", "RHIThread", "RenderThread", "AsyncLoading",
@@ -414,20 +476,21 @@ static uintptr_t find_ue4() {
     return phantom_find_module(name);
 }
 
+/* ---- main loop (unchanged except check_environment) ---- */
 static void* main_loop(void*) {
     pthread_setname_np(pthread_self(), "GPU_Thread");
     usleep(2000000);
     uint64_t last_fill_ms = 0;
     bool socks_started = false;
     bool offsets_ready = false;
-    uint64_t last_tracer_check_ms = 0;
+    uint64_t last_env_check_ms = 0;
 
     while (g_running) {
         check_arm();
         uint64_t now = monotonic_ms();
-        if (now - last_tracer_check_ms > 5000) {
-            last_tracer_check_ms = now;
-            check_tracer();
+        if (now - last_env_check_ms > 5000) {
+            last_env_check_ms = now;
+            check_environment();
         }
 
         if (g_panic) {
@@ -550,6 +613,7 @@ static void* main_loop(void*) {
     return nullptr;
 }
 
+/* ---- apply_command (unchanged) ---- */
 static void apply_command(int32_t cmd, float val) {
 #if PHANTOM_ESP_ONLY
     switch (cmd) {
@@ -596,7 +660,6 @@ static void apply_command(int32_t cmd, float val) {
         case 15: if (val > 10.f && val < 400.f) g_aim_max_dist = val; break;
         case 16: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;
 
-        // ---- ESP feature flags (GL overlay) ----
         case 20: if (val > 0.5f) g_esp_flags |=  F_PLAYERS; else g_esp_flags &= ~F_PLAYERS; break;
         case 21: if (val > 0.5f) g_esp_flags |=  F_BOX;     else g_esp_flags &= ~F_BOX;     break;
         case 22: if (val > 0.5f) g_esp_flags |=  F_NAME;    else g_esp_flags &= ~F_NAME;    break;
@@ -613,6 +676,7 @@ static void apply_command(int32_t cmd, float val) {
     }
 }
 
+/* ---- socket_loop (unchanged) ---- */
 static int bind_unix(const char* name) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -681,6 +745,7 @@ static void* socket_loop(void*) {
     return nullptr;
 }
 
+/* ---- constructor (unchanged except includes ptrace check) ---- */
 __attribute__((constructor))
 static void agent_ctor() {
     {
