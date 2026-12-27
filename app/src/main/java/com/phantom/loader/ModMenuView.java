@@ -1,3 +1,4 @@
+// language: Java, file: app/src/main/java/com/phantom/loader/ModMenuView.java
 package com.phantom.loader;
 
 import android.content.Context;
@@ -28,9 +29,9 @@ public class ModMenuView extends LinearLayout {
     private static final int C_SUCCESS   = 0xFF00E676;
     private static final int C_DANGER    = 0xFFFF3D5A;
 
-    private static final long FADE_DELAY = 30_000L;
+    private static final long FADE_DELAY    = 30_000L;
     private static final long SEEK_DEBOUNCE = 50L;
-    private static final int  FADE_ALPHA = 40;
+    private static final int  FADE_ALPHA    = 40;
 
     private final WindowManager wm;
     private final float d;
@@ -48,7 +49,8 @@ public class ModMenuView extends LinearLayout {
     private TextView statusText;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Runnable fadeRunnable = () -> animate().alpha(FADE_ALPHA / 255f).setDuration(400).start();
+    private final Runnable fadeRunnable =
+            () -> animate().alpha(FADE_ALPHA / 255f).setDuration(400).start();
 
     private final Handler seekHandler = new Handler(Looper.getMainLooper());
     private String pendingKey;
@@ -65,7 +67,10 @@ public class ModMenuView extends LinearLayout {
             case "esp_veh_dist":  AgentBridge.setVehDist(v); break;
             case "aim_max_dist":  AgentBridge.setAimMaxDist(v); break;
             case "ipad_fov":      AgentBridge.setCameraFov(v); break;
-            case "radar_range":   RadarView.forceInvalidate(); break;
+            case "radar_range":
+                AgentBridge.setRadarRange(v);
+                RadarView.forceInvalidate();
+                break;
         }
     };
 
@@ -148,7 +153,7 @@ public class ModMenuView extends LinearLayout {
         h.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         TextView ver = new TextView(getContext());
-        ver.setText("v3.3");
+        ver.setText("v3.4");
         ver.setTextColor(C_TEXT3);
         ver.setTextSize(10f);
         ver.setPadding(dp(6), dp(2), dp(6), dp(2));
@@ -466,23 +471,32 @@ public class ModMenuView extends LinearLayout {
     }
 
     private void applyFeature(String key, boolean on) {
-        if (key.equals("aim_enabled")) AgentBridge.setAim(on);
-        if (key.equals("aim_players_only")) AgentBridge.setAimPlayersOnly(on);
-        if (key.equals("aim_head") || key.equals("aim_chest")) {
-            boolean head = LiveState.getBool("aim_head", true);
-            boolean chest = LiveState.getBool("aim_chest", false);
-            int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
-            AgentBridge.setAimTarget(tgt);
+        switch (key) {
+            case "aim_enabled":       AgentBridge.setAim(on); break;
+            case "aim_players_only":  AgentBridge.setAimPlayersOnly(on); break;
+            case "aim_head":
+            case "aim_chest": {
+                boolean head = LiveState.getBool("aim_head", true);
+                boolean chest = LiveState.getBool("aim_chest", false);
+                int tgt = (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1));
+                AgentBridge.setAimTarget(tgt);
+                break;
+            }
+            case "ipad_fov_enabled":  AgentBridge.setCameraFovEnabled(on); break;
+            case "esp_players":       AgentBridge.setEspPlayers(on); break;
+            case "esp_box":           AgentBridge.setEspBox(on); break;
+            case "esp_name":          AgentBridge.setEspName(on); break;
+            case "esp_health":        AgentBridge.setEspHealth(on); break;
+            case "esp_lines":         AgentBridge.setEspLines(on); break;
+            case "esp_loot":          AgentBridge.setEspLoot(on); break;
+            case "esp_egg":           AgentBridge.setEspEgg(on); break;
+            case "esp_vehicles":      AgentBridge.setEspVehicles(on); break;
+            case "radar":             AgentBridge.setRadar(on); break;
+            case "stealth_hidden":    AgentBridge.setStealthHidden(on); break;
+            default: break;
         }
-        if (key.equals("ipad_fov_enabled")) AgentBridge.setCameraFovEnabled(on);
-        if (key.startsWith("esp_") || key.equals("radar")) {
-            EspCanvas.forceInvalidate();
-            RadarView.forceInvalidate();
-        }
-        if (key.equals("stealth_hidden")) {
-            EspCanvas.forceInvalidate();
-            RadarView.forceInvalidate();
-        }
+        EspCanvas.forceInvalidate();
+        RadarView.forceInvalidate();
     }
 
     private void installDrag(TextView handle) {
