@@ -1,3 +1,4 @@
+// language: Java, file: app/src/main/java/com/phantom/loader/PhantomApp.java
 package com.phantom.loader;
 
 import android.app.Application;
@@ -57,10 +58,12 @@ public class PhantomApp extends Application {
         try {
             top.niunaijun.blackbox.BlackBoxCore.get().doCreate();
         } catch (Throwable ignored) {}
-        NativeGuard.init();
-        Stealth.harden(this);
-        EncryptedPrefs.init(this);
-        if (!isGuestProcessStatic(this)) Offsets.init(this);
+        try { NativeGuard.init(); } catch (Throwable ignored) {}
+        try { Stealth.harden(this); } catch (Throwable ignored) {}
+        try { EncryptedPrefs.init(this); } catch (Throwable ignored) {}
+        try {
+            if (!isGuestProcessStatic(this)) Offsets.init(this);
+        } catch (Throwable ignored) {}
         // AgentLoader.load is deferred to InjectProvider (waits for libUE4.so + jitter).
     }
 
