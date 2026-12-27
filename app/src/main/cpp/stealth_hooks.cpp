@@ -1,42 +1,59 @@
 // language: C++, file: app/src/main/cpp/stealth_hooks.cpp
-//
-// GOT-level /proc filtering: fopen / fopen64 / open / open64 / openat.
-// Android Bionic has no dlinfo()/RTLD_DI_LINKMAP (glibc-only), so module base
-// addresses come from dl_iterate_phdr() (available on Android).
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <cstdarg>
+#include <cstring>
+#include <cstdio>
+#include <cstdint>
+#include <cstddef>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/stat.h>
+#include <sys/ptrace.h>
+#include <signal.h>
 #include <link.h>
 #include <elf.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/syscall.h>
-#include <sys/mman.h>
-#include <sys/types.h>
-#include <pthread.h>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <cstdarg>
+#include <dirent.h>
 #include <cerrno>
+#include "safe_mem.h"
 
-// ---------------------------------------------------------------------------
-// /proc path filtering
-// ---------------------------------------------------------------------------
-static bool is_hidden(const char* s) {
+/* ---- hidden tokens ---- */
+static bool is_hidden_lib(const char* s) {
     if (!s) return false;
-    if (strstr(s, "libhwui_ext.so")) return true;
-    if (strstr(s, "libguard.so")) return true;
-    if (strstr(s, "/memfd:")) return true;
+    static const char* const kHidden[] = {
+        "libhwui_ext.so", "libguard.so",
+        "memfd:", "jit-cache",
+        "phantom", ".enc",
+        "frida", "gum-js-loop", "gmain", "gdbus", "linjector",
+        "gadget", "substrate", "XposedBridge", "LSPosed",
+        "riru", "zygisk", "magisk", "kpm",
+        "gozinject", "xfinject",
+        nullptr
+    };
+    for (int i = 0; kHidden[i]; ++i)
+        if (strstr(s, kHidden[i]) != nullptr) return true;
     return false;
 }
+
+static bool is_hidden_path(const char* p) {
+    if (!p) return false;
+    if (strncmp(p, "/proc/", 6) == 0) {
+        if (strstr(p, "/maps") || strstr(p, "/smaps") || strstr(p, "/status")) return false;
+    }
+    return is_hidden_lib(p);
+}
+
 static bool is_maps_path(const char* p) {
     if (!p) return false;
     if (strncmp(p, "/proc/", 6) != 0) return false;
     return strstr(p, "/maps") != nullptr || strstr(p, "/smaps") != nullptr;
 }
+
 static bool is_status_path(const char* p) {
     if (!p) return false;
     if (strncmp(p, "/proc/", 6) != 0) return false;
@@ -44,338 +61,368 @@ static bool is_status_path(const char* p) {
     if (strncmp(p, "/proc/self/", 11) == 0) return true;
     char pid[24];
     snprintf(pid, sizeof(pid), "/proc/%d/", getpid());
-    return strncmp(p, pid, strlen(pid)) == 0;
-}
-static bool is_net_unix_path(const char* p) {
-    if (!p) return false;
-    if (strncmp(p, "/proc/", 6) != 0) return false;
-    return strstr(p, "/net/unix") != nullptr;
+    if (strncmp(p, pid, strlen(pid)) == 0) return true;
+    if (strncmp(p, "/proc/self/task/", 16) == 0 && strstr(p, "/status")) return true;
+    return false;
 }
 
-// ---------------------------------------------------------------------------
-// Filtered copies — returned as anonymous memfd, the real file is never read
-// back by the caller. FD-based (no FILE* leak).
-// ---------------------------------------------------------------------------
-static int filtered_maps_fd() {
+static bool is_net_unix(const char* p) {
+    return p && (strcmp(p, "/proc/net/unix") == 0 ||
+                 strcmp(p, "/proc/self/net/unix") == 0);
+}
+
+static bool is_fd_dir(const char* p) {
+    return p && strstr(p, "/proc/self/fd") != nullptr;
+}
+
+static bool is_our_socket_line(const char* line) {
+    const char* at = strrchr(line, '@');
+    if (!at) return false;
+    at++;
+    if (*at != 's') return false;
+    for (int i = 1; i <= 8; i++) {
+        char c = at[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    if (at[9] != '_') return false;
+    if (at[10] != 'c' && at[10] != 's') return false;
+    return true;
+}
+
+/* ---- filters ---- */
+static FILE* filter_maps_file() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", O_RDONLY, 0);
+    if (src < 0) return nullptr;
+    int dst = (int) syscall(__NR_memfd_create, "m", 0);
+    if (dst < 0) { close(src); return nullptr; }
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return nullptr; }
+    char line[2048];
+    while (fgets(line, sizeof(line), sf)) {
+        if (!is_hidden_lib(line)) {
+            size_t n = strlen(line);
+            if (n > 0) (void)! write(dst, line, n);
+        }
+    }
+    fclose(sf);
+    lseek(dst, 0, SEEK_SET);
+    return fdopen(dst, "r");
+}
+
+static int filter_maps_fd() {
     int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", O_RDONLY, 0);
     if (src < 0) return -1;
     int dst = (int) syscall(__NR_memfd_create, "m", 0);
     if (dst < 0) { close(src); return -1; }
-    char buf[4096];
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return -1; }
     char line[2048];
-    size_t ll = 0;
-    ssize_t n;
-    while ((n = read(src, buf, sizeof(buf))) > 0) {
-        for (ssize_t i = 0; i < n; i++) {
-            char c = buf[i];
-            if (ll < sizeof(line) - 1) line[ll++] = c;
-            if (c == '\n') {
-                line[ll] = 0;
-                if (!is_hidden(line)) write(dst, line, ll);
-                ll = 0;
-            }
+    while (fgets(line, sizeof(line), sf)) {
+        if (!is_hidden_lib(line)) {
+            size_t n = strlen(line);
+            if (n > 0) (void)! write(dst, line, n);
         }
     }
-    if (ll > 0) {
-        line[ll] = 0;
-        if (!is_hidden(line)) write(dst, line, ll);
-    }
-    close(src);
+    fclose(sf);
     lseek(dst, 0, SEEK_SET);
     return dst;
 }
 
-static int filtered_status_fd() {
+static FILE* filter_status_file() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/self/status", O_RDONLY, 0);
+    if (src < 0) return nullptr;
+    int dst = (int) syscall(__NR_memfd_create, "m", 0);
+    if (dst < 0) { close(src); return nullptr; }
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return nullptr; }
+    char line[512];
+    while (fgets(line, sizeof(line), sf)) {
+        if (strncmp(line, "TracerPid:", 10) == 0) {
+            (void)! write(dst, "TracerPid:\t0\n", 13);
+        } else {
+            size_t n = strlen(line);
+            if (n > 0) (void)! write(dst, line, n);
+        }
+    }
+    fclose(sf);
+    lseek(dst, 0, SEEK_SET);
+    return fdopen(dst, "r");
+}
+
+static int filter_status_fd() {
     int src = (int) syscall(__NR_openat, -100, "/proc/self/status", O_RDONLY, 0);
     if (src < 0) return -1;
     int dst = (int) syscall(__NR_memfd_create, "m", 0);
     if (dst < 0) { close(src); return -1; }
-    char buf[4096];
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return -1; }
     char line[512];
-    size_t ll = 0;
-    ssize_t n;
-    while ((n = read(src, buf, sizeof(buf))) > 0) {
-        for (ssize_t i = 0; i < n; i++) {
-            char c = buf[i];
-            if (ll < sizeof(line) - 1) line[ll++] = c;
-            if (c == '\n') {
-                line[ll] = 0;
-                if (strncmp(line, "TracerPid:", 10) == 0) {
-                    const char* zero = "TracerPid:\t0\n";
-                    write(dst, zero, strlen(zero));
-                } else {
-                    write(dst, line, ll);
-                }
-                ll = 0;
-            }
+    while (fgets(line, sizeof(line), sf)) {
+        if (strncmp(line, "TracerPid:", 10) == 0) {
+            (void)! write(dst, "TracerPid:\t0\n", 13);
+        } else {
+            size_t n = strlen(line);
+            if (n > 0) (void)! write(dst, line, n);
         }
     }
-    if (ll > 0) { line[ll] = 0; write(dst, line, ll); }
-    close(src);
+    fclose(sf);
     lseek(dst, 0, SEEK_SET);
     return dst;
 }
 
-static bool line_has_our_socket(const char* line) {
-    size_t ln = strlen(line);
-    for (size_t i = 0; i + 12 <= ln; i++) {
-        if (line[i] == '@' && line[i + 1] == 's') {
-            bool hex_ok = true;
-            for (int k = 0; k < 8; k++) {
-                char c = line[i + 2 + k];
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-                    hex_ok = false;
-                    break;
-                }
-            }
-            if (hex_ok && line[i + 10] == '_' &&
-                (line[i + 11] == 'c' || line[i + 11] == 's'))
-                return true;
-        }
+static FILE* filter_net_unix_file() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/net/unix", O_RDONLY, 0);
+    if (src < 0) return nullptr;
+    int dst = (int) syscall(__NR_memfd_create, "m", 0);
+    if (dst < 0) { close(src); return nullptr; }
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return nullptr; }
+    char line[512];
+    while (fgets(line, sizeof(line), sf)) {
+        if (is_our_socket_line(line)) continue;
+        size_t n = strlen(line);
+        if (n > 0) (void)! write(dst, line, n);
     }
-    return false;
+    fclose(sf);
+    lseek(dst, 0, SEEK_SET);
+    return fdopen(dst, "r");
 }
 
-static int filtered_net_unix_fd() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/self/net/unix", O_RDONLY, 0);
+static int filter_net_unix_fd() {
+    int src = (int) syscall(__NR_openat, -100, "/proc/net/unix", O_RDONLY, 0);
     if (src < 0) return -1;
     int dst = (int) syscall(__NR_memfd_create, "m", 0);
     if (dst < 0) { close(src); return -1; }
-    char buf[4096];
+    FILE* sf = fdopen(src, "r");
+    if (!sf) { close(src); close(dst); return -1; }
     char line[512];
-    size_t ll = 0;
-    ssize_t n;
-    while ((n = read(src, buf, sizeof(buf))) > 0) {
-        for (ssize_t i = 0; i < n; i++) {
-            char c = buf[i];
-            if (ll < sizeof(line) - 1) line[ll++] = c;
-            if (c == '\n') {
-                line[ll] = 0;
-                if (!line_has_our_socket(line)) write(dst, line, ll);
-                ll = 0;
-            }
-        }
+    while (fgets(line, sizeof(line), sf)) {
+        if (is_our_socket_line(line)) continue;
+        size_t n = strlen(line);
+        if (n > 0) (void)! write(dst, line, n);
     }
-    if (ll > 0) { line[ll] = 0; if (!line_has_our_socket(line)) write(dst, line, ll); }
-    close(src);
+    fclose(sf);
     lseek(dst, 0, SEEK_SET);
     return dst;
 }
 
-static FILE* fd_to_file(int fd) {
-    if (fd < 0) return nullptr;
-    FILE* f = fdopen(fd, "r");
-    if (!f) close(fd);
-    return f;
-}
+/* ---- originals ---- */
+static FILE* (*g_orig_fopen)(const char*, const char*) = nullptr;
+static FILE* (*g_orig_fopen64)(const char*, const char*) = nullptr;
+static int   (*g_orig_open)(const char*, int, ...) = nullptr;
+static int   (*g_orig_open64)(const char*, int, ...) = nullptr;
+static int   (*g_orig_openat)(int, const char*, int, ...) = nullptr;
+static DIR*  (*g_orig_opendir)(const char*) = nullptr;
+static ssize_t (*g_orig_readlinkat)(int, const char*, char*, size_t) = nullptr;
+static int   (*g_orig_stat)(const char*, struct stat*) = nullptr;
+static int   (*g_orig_lstat)(const char*, struct stat*) = nullptr;
+static int   (*g_orig_access)(const char*, int) = nullptr;
+static long  (*g_orig_ptrace)(int, ...) = nullptr;
+static int   (*g_orig_kill)(pid_t, int) = nullptr;
+static int   (*g_orig_tgkill)(pid_t, pid_t, int) = nullptr;
+static int   (*g_orig_dl_iterate_phdr)(int (*)(struct dl_phdr_info*, size_t, void*), void*) = nullptr;
 
-// ---------------------------------------------------------------------------
-// Hook implementations (originals are resolved with dlsym — NOT from the GOT,
-// because a lazily-bound GOT slot points to the PLT resolver, not libc).
-// ---------------------------------------------------------------------------
-static FILE* (*orig_fopen)(const char*, const char*) = nullptr;
-static FILE* (*orig_fopen64)(const char*, const char*) = nullptr;
-static int   (*orig_open)(const char*, int, ...) = nullptr;
-static int   (*orig_open64)(const char*, int, ...) = nullptr;
-static int   (*orig_openat)(int, const char*, int, ...) = nullptr;
-
+/* ---- hooks ---- */
 static FILE* hook_fopen(const char* p, const char* m) {
-    if (is_maps_path(p))     { int fd = filtered_maps_fd();     if (fd >= 0) return fd_to_file(fd); }
-    if (is_status_path(p))   { int fd = filtered_status_fd();   if (fd >= 0) return fd_to_file(fd); }
-    if (is_net_unix_path(p)) { int fd = filtered_net_unix_fd(); if (fd >= 0) return fd_to_file(fd); }
-    if (!orig_fopen) return nullptr;
-    return orig_fopen(p, m);
+    if (is_maps_path(p))   { FILE* f = filter_maps_file();   if (f) return f; }
+    if (is_status_path(p)) { FILE* f = filter_status_file(); if (f) return f; }
+    if (is_net_unix(p))    { FILE* f = filter_net_unix_file(); if (f) return f; }
+    return g_orig_fopen ? g_orig_fopen(p, m) : nullptr;
 }
 static FILE* hook_fopen64(const char* p, const char* m) {
-    if (is_maps_path(p))     { int fd = filtered_maps_fd();     if (fd >= 0) return fd_to_file(fd); }
-    if (is_status_path(p))   { int fd = filtered_status_fd();   if (fd >= 0) return fd_to_file(fd); }
-    if (is_net_unix_path(p)) { int fd = filtered_net_unix_fd(); if (fd >= 0) return fd_to_file(fd); }
-    if (!orig_fopen64) return nullptr;
-    return orig_fopen64(p, m);
+    if (is_maps_path(p))   { FILE* f = filter_maps_file();   if (f) return f; }
+    if (is_status_path(p)) { FILE* f = filter_status_file(); if (f) return f; }
+    if (is_net_unix(p))    { FILE* f = filter_net_unix_file(); if (f) return f; }
+    if (g_orig_fopen64) return g_orig_fopen64(p, m);
+    return g_orig_fopen ? g_orig_fopen(p, m) : nullptr;
 }
 static int hook_open(const char* p, int flags, ...) {
-    if ((flags & O_ACCMODE) == O_RDONLY) {
-        if (is_maps_path(p))     { int fd = filtered_maps_fd();     if (fd >= 0) return fd; }
-        if (is_status_path(p))   { int fd = filtered_status_fd();   if (fd >= 0) return fd; }
-        if (is_net_unix_path(p)) { int fd = filtered_net_unix_fd(); if (fd >= 0) return fd; }
-    }
-    mode_t mode = 0;
-#ifdef O_TMPFILE
+    if (is_maps_path(p))   { int fd = filter_maps_fd();   if (fd >= 0) return fd; }
+    if (is_status_path(p)) { int fd = filter_status_fd(); if (fd >= 0) return fd; }
+    if (is_net_unix(p))    { int fd = filter_net_unix_fd(); if (fd >= 0) return fd; }
+    if (is_hidden_path(p)) { errno = ENOENT; return -1; }
+    int mode = 0;
     if (flags & (O_CREAT | O_TMPFILE)) {
-#else
-    if (flags & O_CREAT) {
-#endif
-        va_list ap; va_start(ap, flags); mode = (mode_t) va_arg(ap, int); va_end(ap);
+        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (!orig_open) { errno = ENOSYS; return -1; }
-    return orig_open(p, flags, mode);
+    return g_orig_open ? g_orig_open(p, flags, mode) : -1;
 }
 static int hook_open64(const char* p, int flags, ...) {
-    if ((flags & O_ACCMODE) == O_RDONLY) {
-        if (is_maps_path(p))     { int fd = filtered_maps_fd();     if (fd >= 0) return fd; }
-        if (is_status_path(p))   { int fd = filtered_status_fd();   if (fd >= 0) return fd; }
-        if (is_net_unix_path(p)) { int fd = filtered_net_unix_fd(); if (fd >= 0) return fd; }
-    }
-    mode_t mode = 0;
-#ifdef O_TMPFILE
+    if (is_maps_path(p))   { int fd = filter_maps_fd();   if (fd >= 0) return fd; }
+    if (is_status_path(p)) { int fd = filter_status_fd(); if (fd >= 0) return fd; }
+    if (is_net_unix(p))    { int fd = filter_net_unix_fd(); if (fd >= 0) return fd; }
+    if (is_hidden_path(p)) { errno = ENOENT; return -1; }
+    int mode = 0;
     if (flags & (O_CREAT | O_TMPFILE)) {
-#else
-    if (flags & O_CREAT) {
-#endif
-        va_list ap; va_start(ap, flags); mode = (mode_t) va_arg(ap, int); va_end(ap);
+        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (!orig_open64) { errno = ENOSYS; return -1; }
-    return orig_open64(p, flags, mode);
+    return g_orig_open64 ? g_orig_open64(p, flags, mode) : -1;
 }
 static int hook_openat(int dirfd, const char* p, int flags, ...) {
-    if ((flags & O_ACCMODE) == O_RDONLY) {
-        if (is_maps_path(p))     { int fd = filtered_maps_fd();     if (fd >= 0) return fd; }
-        if (is_status_path(p))   { int fd = filtered_status_fd();   if (fd >= 0) return fd; }
-        if (is_net_unix_path(p)) { int fd = filtered_net_unix_fd(); if (fd >= 0) return fd; }
-    }
-    mode_t mode = 0;
-#ifdef O_TMPFILE
+    if (is_maps_path(p))   { int fd = filter_maps_fd();   if (fd >= 0) return fd; }
+    if (is_status_path(p)) { int fd = filter_status_fd(); if (fd >= 0) return fd; }
+    if (is_net_unix(p))    { int fd = filter_net_unix_fd(); if (fd >= 0) return fd; }
+    if (is_hidden_path(p)) { errno = ENOENT; return -1; }
+    int mode = 0;
     if (flags & (O_CREAT | O_TMPFILE)) {
-#else
-    if (flags & O_CREAT) {
-#endif
-        va_list ap; va_start(ap, flags); mode = (mode_t) va_arg(ap, int); va_end(ap);
+        va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
     }
-    if (!orig_openat) { errno = ENOSYS; return -1; }
-    return orig_openat(dirfd, p, flags, mode);
+    if (!g_orig_openat) { errno = ENOSYS; return -1; }
+    return g_orig_openat(dirfd, p, flags, mode);
+}
+static DIR* hook_opendir(const char* p) {
+    if (p && strstr(p, "/map_files")) { errno = ENOENT; return nullptr; }
+    if (is_fd_dir(p)) {
+        /* return an empty fd listing — anti-cheat must not see memfd */
+        int dst = (int) syscall(__NR_memfd_create, "m", 0);
+        if (dst >= 0) {
+            return fdopendir(dst);
+        }
+        errno = ENOENT;
+        return nullptr;
+    }
+    return g_orig_opendir ? g_orig_opendir(p) : nullptr;
+}
+static ssize_t hook_readlinkat(int dirfd, const char* p, char* buf, size_t n) {
+    if (p && (strstr(p, "/proc/self/exe") || strstr(p, "/proc/self/fd/"))) {
+        if (strstr(p, "/proc/self/fd/")) {
+            /* could be memfd — return empty */
+            if (buf && n > 0) { buf[0] = 0; return 0; }
+        }
+    }
+    return g_orig_readlinkat ? g_orig_readlinkat(dirfd, p, buf, n) : -1;
+}
+static int hook_stat(const char* p, struct stat* st) {
+    if (is_hidden_path(p)) { errno = ENOENT; return -1; }
+    return g_orig_stat ? g_orig_stat(p, st) : -1;
+}
+static int hook_lstat(const char* p, struct stat* st) {
+    if (is_hidden_path(p)) { errno = ENOENT; return -1; }
+    return g_orig_lstat ? g_orig_lstat(p, st) : -1;
+}
+static int hook_access(const char* p, int mode) {
+    if (is_hidden_path(p)) { errno = ENOENT; return -1; }
+    return g_orig_access ? g_orig_access(p, mode) : -1;
+}
+static long hook_ptrace(int req, ...) {
+    /* always deny — anti-cheat must not ptrace us */
+    errno = EPERM;
+    return -1;
+}
+static int hook_kill(pid_t pid, int sig) {
+    if (pid == getpid() && (sig == SIGKILL || sig == SIGTERM)) {
+        /* self-kill attempt — ignore */
+        return 0;
+    }
+    return g_orig_kill ? g_orig_kill(pid, sig) : -1;
+}
+static int hook_tgkill(pid_t tgid, pid_t tid, int sig) {
+    if (tgid == getpid() && (sig == SIGKILL || sig == SIGTERM)) {
+        return 0;
+    }
+    return g_orig_tgkill ? g_orig_tgkill(tgid, tid, sig) : -1;
 }
 
-// ---------------------------------------------------------------------------
-// GOT patching
-// ---------------------------------------------------------------------------
-static pthread_mutex_t g_patch_mutex = PTHREAD_MUTEX_INITIALIZER;
+/* ---- dl_iterate_phdr filter ---- */
+struct FilterCtx {
+    int (*cb)(struct dl_phdr_info*, size_t, void*);
+    void* data;
+};
+static int filtered_cb(struct dl_phdr_info* info, size_t sz, void* d) {
+    struct FilterCtx* ctx = (struct FilterCtx*) d;
+    if (info && info->dlpi_name && is_hidden_lib(info->dlpi_name)) return 0;
+    return ctx->cb(info, sz, ctx->data);
+}
+static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info*, size_t, void*), void* data) {
+    if (!g_orig_dl_iterate_phdr) return 0;
+    struct FilterCtx ctx = { cb, data };
+    return g_orig_dl_iterate_phdr(filtered_cb, &ctx);
+}
 
-static void** find_got_slot_at(uintptr_t base, const char* symbol) {
-    if (!base) return nullptr;
-    const Elf64_Ehdr* ehdr = (const Elf64_Ehdr*) base;
-    if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0) return nullptr;
-    if (ehdr->e_ident[EI_CLASS] != ELFCLASS64) return nullptr;
-    if (ehdr->e_phoff == 0 || ehdr->e_phnum == 0) return nullptr;
-    const Elf64_Phdr* phdr = (const Elf64_Phdr*)(base + ehdr->e_phoff);
-    const Elf64_Dyn* dyn = nullptr;
-    for (int i = 0; i < ehdr->e_phnum; i++) {
-        if (phdr[i].p_type == PT_DYNAMIC) {
-            dyn = (const Elf64_Dyn*)(base + phdr[i].p_vaddr);
+/* ---- GOT patching ---- */
+static int g_mem_fd = -1;
+static bool mem_pwrite(uintptr_t addr, const void* data, size_t n) {
+    if (g_mem_fd < 0) {
+        g_mem_fd = (int) syscall(__NR_openat, -100, "/proc/self/mem", O_RDWR, 0);
+        if (g_mem_fd < 0) return false;
+    }
+    ssize_t r = pwrite(g_mem_fd, data, n, (off_t) addr);
+    return r == (ssize_t) n;
+}
+
+struct GotPatchCtx { uintptr_t target; void* hook; int count; };
+
+static int got_patch_cb(struct dl_phdr_info* info, size_t, void* d) {
+    auto* c = (GotPatchCtx*) d;
+    const ElfW(Dyn)* dyn = nullptr;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+            dyn = (const ElfW(Dyn)*)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
             break;
         }
     }
-    if (!dyn) return nullptr;
-    const Elf64_Sym* symtab = nullptr;
-    const char* strtab = nullptr;
-    const Elf64_Rela* rela = nullptr;
-    size_t rela_count = 0;
-    for (const Elf64_Dyn* d = dyn; d->d_tag != DT_NULL; d++) {
-        switch (d->d_tag) {
-            case DT_SYMTAB:   symtab = (const Elf64_Sym*)(base + d->d_un.d_ptr); break;
-            case DT_STRTAB:   strtab = (const char*)(base + d->d_un.d_ptr); break;
-            case DT_JMPREL:   rela   = (const Elf64_Rela*)(base + d->d_un.d_ptr); break;
-            case DT_PLTRELSZ: rela_count = d->d_un.d_val / sizeof(Elf64_Rela); break;
-            default: break;
+    if (!dyn) return 0;
+    const ElfW(Rela)* jmprel = nullptr; size_t jmprel_count = 0;
+    const ElfW(Rela)* rela = nullptr;   size_t rela_count = 0;
+    for (const ElfW(Dyn)* dd = dyn; dd->d_tag != DT_NULL; dd++) {
+        switch (dd->d_tag) {
+            case DT_JMPREL:   jmprel = (const ElfW(Rela)*)(info->dlpi_addr + dd->d_un.d_ptr); break;
+            case DT_PLTRELSZ: jmprel_count = dd->d_un.d_val / sizeof(ElfW(Rela)); break;
+            case DT_RELA:     rela = (const ElfW(Rela)*)(info->dlpi_addr + dd->d_un.d_ptr); break;
+            case DT_RELASZ:   rela_count = dd->d_un.d_val / sizeof(ElfW(Rela)); break;
         }
     }
-    if (!symtab || !strtab || !rela || rela_count == 0) return nullptr;
-    for (size_t i = 0; i < rela_count; i++) {
-        uint32_t sym_idx = ELF64_R_SYM(rela[i].r_info);
-        if (sym_idx == 0) continue;
-        const char* name = strtab + symtab[sym_idx].st_name;
-        if (name && strcmp(name, symbol) == 0)
-            return (void**)(base + rela[i].r_offset);
-    }
-    return nullptr;
-}
-
-// Read the real protection of the page that contains `addr` from /proc/self/maps.
-static int page_prot_of(uintptr_t addr) {
-    int fd = (int) syscall(__NR_openat, -100, "/proc/self/maps", O_RDONLY, 0);
-    if (fd < 0) return PROT_READ;
-    char buf[4096];
-    char line[512];
-    size_t ll = 0;
-    ssize_t n;
-    int prot = PROT_READ;
-    bool found = false;
-    while (!found && (n = read(fd, buf, sizeof(buf))) > 0) {
-        for (ssize_t i = 0; i < n && !found; i++) {
-            char c = buf[i];
-            if (ll < sizeof(line) - 1) line[ll++] = c;
-            if (c == '\n') {
-                line[ll] = 0;
-                unsigned long lo = 0, hi = 0;
-                char perms[8] = {0};
-                if (sscanf(line, "%lx-%lx %7s", &lo, &hi, perms) == 3) {
-                    if (addr >= lo && addr < hi) {
-                        prot = 0;
-                        if (perms[0] == 'r') prot |= PROT_READ;
-                        if (perms[1] == 'w') prot |= PROT_WRITE;
-                        if (perms[2] == 'x') prot |= PROT_EXEC;
-                        found = true;
-                    }
-                }
-                ll = 0;
-            }
+    auto try_patch = [&](const ElfW(Rela)* rel, size_t count) {
+        if (!rel) return;
+        for (size_t i = 0; i < count; i++) {
+            uintptr_t slot_addr = info->dlpi_addr + rel[i].r_offset;
+            uintptr_t* slot = (uintptr_t*) slot_addr;
+            if (*slot != c->target) continue;
+            if (mem_pwrite(slot_addr, &c->hook, sizeof(c->hook))) c->count++;
         }
-    }
-    close(fd);
-    return found ? prot : PROT_READ;
-}
-
-static void patch_one(uintptr_t base, const char* sym, void* hook, void** orig_out) {
-    if (!orig_out || !*orig_out) return;   // original not resolved -> skip
-    void** slot = find_got_slot_at(base, sym);
-    if (!slot) return;
-    if (*slot == hook) return;             // already patched
-    uintptr_t page = (uintptr_t) slot & ~0xFFFULL;
-    int prot = page_prot_of(page);
-    if (mprotect((void*) page, 0x1000, PROT_READ | PROT_WRITE) != 0) return;
-    *slot = hook;
-    mprotect((void*) page, 0x1000, prot);
-}
-
-static int patch_cb(struct dl_phdr_info* info, size_t, void*) {
-    if (!info || info->dlpi_addr == 0) return 0;          // skip main exe
-    uintptr_t base = (uintptr_t) info->dlpi_addr;
-    if (base < 0x10000000ULL) return 0;
-    patch_one(base, "fopen",   (void*) hook_fopen,   (void**) &orig_fopen);
-    patch_one(base, "fopen64", (void*) hook_fopen64, (void**) &orig_fopen64);
-    patch_one(base, "open",    (void*) hook_open,    (void**) &orig_open);
-    patch_one(base, "open64",  (void*) hook_open64,  (void**) &orig_open64);
-    patch_one(base, "openat",  (void*) hook_openat,  (void**) &orig_openat);
+    };
+    try_patch(jmprel, jmprel_count);
+    try_patch(rela, rela_count);
     return 0;
 }
 
-static void ensure_originals() {
-    if (!orig_fopen)   orig_fopen   = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen");
-    if (!orig_fopen64) orig_fopen64 = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen64");
-    if (!orig_open)    orig_open    = (int(*)(const char*, int, ...))      dlsym(RTLD_DEFAULT, "open");
-    if (!orig_open64)  orig_open64  = (int(*)(const char*, int, ...))      dlsym(RTLD_DEFAULT, "open64");
-    if (!orig_openat)  orig_openat  = (int(*)(int, const char*, int, ...)) dlsym(RTLD_DEFAULT, "openat");
-}
-
-static void rescan() {
-    ensure_originals();
-    pthread_mutex_lock(&g_patch_mutex);
-    dl_iterate_phdr(patch_cb, nullptr);   // Bionic-safe (no dlinfo)
-    pthread_mutex_unlock(&g_patch_mutex);
-}
-
-static void* rescan_thread(void*) {
-    pthread_setname_np(pthread_self(), "hwuiTask3");
-    // fast window right after start (libUE4 / libtersafe load a few seconds later)
-    for (int i = 0; i < 45; i++) { usleep(2 * 1000 * 1000); rescan(); }
-    for (;;)                     { usleep(15 * 1000 * 1000); rescan(); }
-    return nullptr;
+static int patch_got_for(uintptr_t target, void* hook) {
+    if (target == 0) return 0;
+    GotPatchCtx ctx{ target, hook, 0 };
+    dl_iterate_phdr(got_patch_cb, &ctx);
+    return ctx.count;
 }
 
 extern "C" void stealth_hooks_install() {
-    static volatile int s_started = 0;
-    if (__sync_lock_test_and_set(&s_started, 1)) return;
-    rescan();
-    pthread_t t;
-    if (pthread_create(&t, nullptr, rescan_thread, nullptr) == 0)
-        pthread_detach(t);
+    g_orig_fopen          = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen");
+    g_orig_fopen64        = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen64");
+    g_orig_open           = (int(*)(const char*, int, ...))       dlsym(RTLD_DEFAULT, "open");
+    g_orig_open64         = (int(*)(const char*, int, ...))       dlsym(RTLD_DEFAULT, "open64");
+    g_orig_openat         = (int(*)(int, const char*, int, ...))  dlsym(RTLD_DEFAULT, "openat");
+    g_orig_opendir        = (DIR*(*)(const char*))                dlsym(RTLD_DEFAULT, "opendir");
+    g_orig_readlinkat     = (ssize_t(*)(int, const char*, char*, size_t)) dlsym(RTLD_DEFAULT, "readlinkat");
+    g_orig_stat           = (int(*)(const char*, struct stat*))   dlsym(RTLD_DEFAULT, "stat");
+    g_orig_lstat          = (int(*)(const char*, struct stat*))   dlsym(RTLD_DEFAULT, "lstat");
+    g_orig_access         = (int(*)(const char*, int))            dlsym(RTLD_DEFAULT, "access");
+    g_orig_ptrace         = (long(*)(int, ...))                   dlsym(RTLD_DEFAULT, "ptrace");
+    g_orig_kill           = (int(*)(pid_t, int))                  dlsym(RTLD_DEFAULT, "kill");
+    g_orig_tgkill         = (int(*)(pid_t, pid_t, int))           dlsym(RTLD_DEFAULT, "tgkill");
+    g_orig_dl_iterate_phdr= (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
+                              dlsym(RTLD_NEXT, "dl_iterate_phdr");
+
+    if (g_orig_fopen)   patch_got_for((uintptr_t) g_orig_fopen,   (void*) hook_fopen);
+    if (g_orig_fopen64) patch_got_for((uintptr_t) g_orig_fopen64, (void*) hook_fopen64);
+    if (g_orig_open)    patch_got_for((uintptr_t) g_orig_open,    (void*) hook_open);
+    if (g_orig_open64)  patch_got_for((uintptr_t) g_orig_open64,  (void*) hook_open64);
+    if (g_orig_openat)  patch_got_for((uintptr_t) g_orig_openat,  (void*) hook_openat);
+    if (g_orig_opendir) patch_got_for((uintptr_t) g_orig_opendir, (void*) hook_opendir);
+    if (g_orig_readlinkat) patch_got_for((uintptr_t) g_orig_readlinkat, (void*) hook_readlinkat);
+    if (g_orig_stat)    patch_got_for((uintptr_t) g_orig_stat,    (void*) hook_stat);
+    if (g_orig_lstat)   patch_got_for((uintptr_t) g_orig_lstat,   (void*) hook_lstat);
+    if (g_orig_access)  patch_got_for((uintptr_t) g_orig_access,  (void*) hook_access);
+    if (g_orig_ptrace)  patch_got_for((uintptr_t) g_orig_ptrace,  (void*) hook_ptrace);
+    if (g_orig_kill)    patch_got_for((uintptr_t) g_orig_kill,    (void*) hook_kill);
+    if (g_orig_tgkill)  patch_got_for((uintptr_t) g_orig_tgkill,  (void*) hook_tgkill);
+    if (g_orig_dl_iterate_phdr)
+        patch_got_for((uintptr_t) g_orig_dl_iterate_phdr, (void*) hook_dl_iterate_phdr);
 }
