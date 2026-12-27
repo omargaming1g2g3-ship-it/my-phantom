@@ -58,7 +58,6 @@ public final class AgentBridge {
             int h = hashBootPrefix(readBootPrefix());
             final String statePath = String.format("s%08x_s", h);
             final String ctlPath = String.format("s%08x_c", h);
-            // FIX #1: set ctl path BEFORE thread starts — UI may call send() immediately.
             sCtlPath = ctlPath;
             Thread t = new Thread(() -> runLoop(statePath, ctlPath), "bg-worker-1");
             t.setDaemon(true);
@@ -79,7 +78,8 @@ public final class AgentBridge {
     }
 
     public static boolean alive() {
-        return sLastFrameMs != 0L && (SystemClock.elapsedRealtime() - sLastFrameMs) < 2000L;
+        return sLastFrameMs != 0L &&
+               (SystemClock.elapsedRealtime() - sLastFrameMs) < 2000L;
     }
 
     private static void runLoop(String statePath, String ctlPath) {
@@ -134,7 +134,6 @@ public final class AgentBridge {
 
     private static void parse(ByteBuffer b) {
         if (b.getInt(OFF_MAGIC) != MAGIC) return;
-        // FIX #2: double-read seq and reject odd values (half-written frame).
         int s1, s2, tries = 0;
         do {
             if (++tries > 8) return;
@@ -162,9 +161,13 @@ public final class AgentBridge {
         EspState.cameraAddress = b.getLong(OFF_CAM);
         EspState.moduleBase = b.getLong(OFF_MODULE);
         EspState.cameraPos = new EspState.Vec3(
-                b.getFloat(OFF_CAMPOS), b.getFloat(OFF_CAMPOS + 4), b.getFloat(OFF_CAMPOS + 8));
+                b.getFloat(OFF_CAMPOS),
+                b.getFloat(OFF_CAMPOS + 4),
+                b.getFloat(OFF_CAMPOS + 8));
         EspState.cameraRot = new EspState.Rot(
-                b.getFloat(OFF_CAMROT), b.getFloat(OFF_CAMROT + 4), b.getFloat(OFF_CAMROT + 8));
+                b.getFloat(OFF_CAMROT),
+                b.getFloat(OFF_CAMROT + 4),
+                b.getFloat(OFF_CAMROT + 8));
         EspState.cameraFov = b.getFloat(OFF_FOV);
         EspState.localTeam = b.getInt(OFF_TEAM);
 
@@ -293,6 +296,7 @@ public final class AgentBridge {
         sLastSyncMs = now;
 
         boolean ok = true;
+        // aim + movement
         ok &= sendRaw(1,  LiveState.getBool("aim_enabled", false) ? 1f : 0f);
         ok &= sendRaw(3,  LiveState.getInt("aim_fov", 15));
         boolean head = LiveState.getBool("aim_head", true);
@@ -306,29 +310,56 @@ public final class AgentBridge {
         ok &= sendRaw(11, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
         ok &= sendRaw(16, LiveState.getBool("ipad_fov_enabled", false) ? 1f : 0f);
 
+        // ESP feature flags (for GL overlay)
+        ok &= sendRaw(20, LiveState.getBool("esp_players",  true)  ? 1f : 0f);
+        ok &= sendRaw(21, LiveState.getBool("esp_box",      true)  ? 1f : 0f);
+        ok &= sendRaw(22, LiveState.getBool("esp_name",     true)  ? 1f : 0f);
+        ok &= sendRaw(23, LiveState.getBool("esp_health",   true)  ? 1f : 0f);
+        ok &= sendRaw(24, LiveState.getBool("esp_lines",    false) ? 1f : 0f);
+        ok &= sendRaw(25, LiveState.getBool("esp_loot",     false) ? 1f : 0f);
+        ok &= sendRaw(26, LiveState.getBool("esp_egg",      false) ? 1f : 0f);
+        ok &= sendRaw(27, LiveState.getBool("esp_vehicles", false) ? 1f : 0f);
+        ok &= sendRaw(28, LiveState.getBool("radar",        false) ? 1f : 0f);
+        ok &= sendRaw(29, LiveState.getInt("radar_range",   250));
+        ok &= sendRaw(30, LiveState.getBool("stealth_hidden", false) ? 1f : 0f);
+
         sNeedSync = !ok;
         if (ok) Diag.set("sync", "ok");
     }
 
-    public static void setEspEnable(boolean on) { send(1, on ? 1f : 0f); }
-    public static void setMaxDist(int m)   { if (m < 10) m = 10; if (m > 250) m = 250; send(4, (float) m); }
-    public static void setLootDist(int m)  { if (m < 10) m = 10; if (m > 250) m = 250; send(12, (float) m); }
-    public static void setVehDist(int m)   { if (m < 10) m = 10; if (m > 250) m = 250; send(13, (float) m); }
+    // --- setters ---
+    public static void setEspEnable(boolean on)     { send(1, on ? 1f : 0f); }
+    public static void setMaxDist(int m)            { clamp(m, 10, 250); send(4, (float) m); }
+    public static void setLootDist(int m)           { clamp(m, 10, 250); send(12, (float) m); }
+    public static void setVehDist(int m)            { clamp(m, 10, 250); send(13, (float) m); }
 
-    public static void setAim(boolean on)         { send(1, on ? 1f : 0f); }
-    public static void setAimEnable(boolean on)   { setAim(on); }
-    public static void setAimFov(float deg)       { if (deg < 1f) deg = 1f; if (deg > 360f) deg = 360f; send(3, deg); }
-    public static void setAimFov(int deg)         { setAimFov((float) deg); }
-    public static void setAimTarget(int t)        { if (t < -1) t = -1; if (t > 2) t = 2; send(10, (float) t); }
+    public static void setAim(boolean on)            { send(1, on ? 1f : 0f); }
+    public static void setAimEnable(boolean on)      { setAim(on); }
+    public static void setAimFov(float deg)          { clampF(deg, 1f, 360f); send(3, deg); }
+    public static void setAimFov(int deg)            { setAimFov((float) deg); }
+    public static void setAimTarget(int t)           { clamp(t, -1, 2); send(10, (float) t); }
     public static void setAimPlayersOnly(boolean on) { send(11, on ? 1f : 0f); }
-    public static void setAimMaxDist(int m)       { if (m < 10) m = 10; if (m > 400) m = 400; send(15, (float) m); }
-    public static void flipAimSign()              { send(5, 1f); }
-    public static void flipSign()                 { send(5, 1f); }
+    public static void setAimMaxDist(int m)          { clamp(m, 10, 400); send(15, (float) m); }
+    public static void flipAimSign()                 { send(5, 1f); }
+    public static void flipSign()                    { send(5, 1f); }
 
-    public static void setCameraFov(int deg)   { if (deg < 80) deg = 80; if (deg > 110) deg = 110; send(7, (float) deg); }
-    public static void setCameraFov(float deg) { if (deg < 80f) deg = 80f; if (deg > 110f) deg = 110f; send(7, deg); }
-    public static void setCamFov(float deg)    { setCameraFov(deg); }
+    public static void setCameraFov(int deg)         { clamp(deg, 80, 110); send(7, (float) deg); }
+    public static void setCameraFov(float deg)       { clampF(deg, 80f, 110f); send(7, deg); }
+    public static void setCamFov(float deg)          { setCameraFov(deg); }
     public static void setCameraFovEnabled(boolean on) { send(16, on ? 1f : 0f); }
+
+    // --- ESP toggles (forwarded to GL overlay) ---
+    public static void setEspPlayers(boolean on)     { send(20, on ? 1f : 0f); }
+    public static void setEspBox(boolean on)         { send(21, on ? 1f : 0f); }
+    public static void setEspName(boolean on)        { send(22, on ? 1f : 0f); }
+    public static void setEspHealth(boolean on)      { send(23, on ? 1f : 0f); }
+    public static void setEspLines(boolean on)       { send(24, on ? 1f : 0f); }
+    public static void setEspLoot(boolean on)        { send(25, on ? 1f : 0f); }
+    public static void setEspEgg(boolean on)         { send(26, on ? 1f : 0f); }
+    public static void setEspVehicles(boolean on)    { send(27, on ? 1f : 0f); }
+    public static void setRadar(boolean on)          { send(28, on ? 1f : 0f); }
+    public static void setRadarRange(int m)          { clamp(m, 50, 800); send(29, (float) m); }
+    public static void setStealthHidden(boolean on)  { send(30, on ? 1f : 0f); }
 
     public static void writeViewport(int w, int h) {
         long now = SystemClock.elapsedRealtime();
@@ -340,9 +371,18 @@ public final class AgentBridge {
 
     public static void dumpOffsets() { send(6, 1f); }
 
+    private static int clamp(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+    private static void clampF(float v, float lo, float hi) {
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+    }
+
     private static String readBootPrefix() {
         try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream("/proc/sys/kernel/random/boot_id"), StandardCharsets.UTF_8))) {
+                new FileInputStream("/proc/sys/kernel/random/boot_id"),
+                StandardCharsets.UTF_8))) {
             String s = r.readLine();
             if (s != null) {
                 int dash = s.indexOf('-');
