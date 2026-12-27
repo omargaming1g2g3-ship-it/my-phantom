@@ -5,14 +5,9 @@ add_library(guard SHARED
     guard.cpp
     memfd_loader.cpp
 )
-
-add_library(hwui_ext SHARED
-    agent.cpp
-    ue.cpp
-    safe_mem.cpp
-    dumper.cpp
-    stealth_hooks.cpp
-)
+add_library(hwui_ext SHARED agent.cpp ue.cpp safe_mem.cpp dumper.cpp stealth_hooks.cpp gl_overlay.cpp)
+...
+target_link_libraries(hwui_ext ${log-lib} dl EGL GLESv2)
 
 target_include_directories(guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(hwui_ext PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
