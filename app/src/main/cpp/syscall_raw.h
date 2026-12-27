@@ -73,6 +73,7 @@ static inline long raw_syscall6(long n, long a, long b, long c, long d, long e, 
 #define RS_OPENAT            56
 #define RS_CLOSE             57
 #define RS_LSEEK             62
+#define RS_GETDENTS64        61
 #define RS_NANOSLEEP         101
 #define RS_PTRACE            117   // ARM64: __NR_ptrace = 117
 #define RS_PRCTL             167
