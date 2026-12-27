@@ -12,15 +12,16 @@
 #include <cstddef>
 #include <unistd.h>
 #include <sys/mman.h>
-#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/ptrace.h>
 #include <signal.h>
 #include <link.h>
 #include <elf.h>
 #include <dirent.h>
+#include <pthread.h>
 #include <cerrno>
 #include "safe_mem.h"
+#include "syscall_raw.h"
 
 /* ---- hidden tokens ---- */
 static bool is_hidden_lib(const char* s) {
@@ -89,14 +90,14 @@ static bool is_our_socket_line(const char* line) {
     return true;
 }
 
-/* ---- filters ---- */
+/* ---- filters (raw syscall based) ---- */
 static FILE* filter_maps_file() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", O_RDONLY, 0);
+    int src = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/self/maps", O_RDONLY, 0);
     if (src < 0) return nullptr;
-    int dst = (int) syscall(__NR_memfd_create, "m", 0);
-    if (dst < 0) { close(src); return nullptr; }
+    int dst = (int) raw_syscall2(RS_MEMFD_CREATE, (long) "m", 0);
+    if (dst < 0) { raw_syscall1(RS_CLOSE, src); return nullptr; }
     FILE* sf = fdopen(src, "r");
-    if (!sf) { close(src); close(dst); return nullptr; }
+    if (!sf) { raw_syscall1(RS_CLOSE, src); raw_syscall1(RS_CLOSE, dst); return nullptr; }
     char line[2048];
     while (fgets(line, sizeof(line), sf)) {
         if (!is_hidden_lib(line)) {
@@ -110,12 +111,12 @@ static FILE* filter_maps_file() {
 }
 
 static int filter_maps_fd() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/self/maps", O_RDONLY, 0);
+    int src = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/self/maps", O_RDONLY, 0);
     if (src < 0) return -1;
-    int dst = (int) syscall(__NR_memfd_create, "m", 0);
-    if (dst < 0) { close(src); return -1; }
+    int dst = (int) raw_syscall2(RS_MEMFD_CREATE, (long) "m", 0);
+    if (dst < 0) { raw_syscall1(RS_CLOSE, src); return -1; }
     FILE* sf = fdopen(src, "r");
-    if (!sf) { close(src); close(dst); return -1; }
+    if (!sf) { raw_syscall1(RS_CLOSE, src); raw_syscall1(RS_CLOSE, dst); return -1; }
     char line[2048];
     while (fgets(line, sizeof(line), sf)) {
         if (!is_hidden_lib(line)) {
@@ -129,12 +130,12 @@ static int filter_maps_fd() {
 }
 
 static FILE* filter_status_file() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/self/status", O_RDONLY, 0);
+    int src = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/self/status", O_RDONLY, 0);
     if (src < 0) return nullptr;
-    int dst = (int) syscall(__NR_memfd_create, "m", 0);
-    if (dst < 0) { close(src); return nullptr; }
+    int dst = (int) raw_syscall2(RS_MEMFD_CREATE, (long) "m", 0);
+    if (dst < 0) { raw_syscall1(RS_CLOSE, src); return nullptr; }
     FILE* sf = fdopen(src, "r");
-    if (!sf) { close(src); close(dst); return nullptr; }
+    if (!sf) { raw_syscall1(RS_CLOSE, src); raw_syscall1(RS_CLOSE, dst); return nullptr; }
     char line[512];
     while (fgets(line, sizeof(line), sf)) {
         if (strncmp(line, "TracerPid:", 10) == 0) {
@@ -150,12 +151,12 @@ static FILE* filter_status_file() {
 }
 
 static int filter_status_fd() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/self/status", O_RDONLY, 0);
+    int src = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/self/status", O_RDONLY, 0);
     if (src < 0) return -1;
-    int dst = (int) syscall(__NR_memfd_create, "m", 0);
-    if (dst < 0) { close(src); return -1; }
+    int dst = (int) raw_syscall2(RS_MEMFD_CREATE, (long) "m", 0);
+    if (dst < 0) { raw_syscall1(RS_CLOSE, src); return -1; }
     FILE* sf = fdopen(src, "r");
-    if (!sf) { close(src); close(dst); return -1; }
+    if (!sf) { raw_syscall1(RS_CLOSE, src); raw_syscall1(RS_CLOSE, dst); return -1; }
     char line[512];
     while (fgets(line, sizeof(line), sf)) {
         if (strncmp(line, "TracerPid:", 10) == 0) {
@@ -171,12 +172,12 @@ static int filter_status_fd() {
 }
 
 static FILE* filter_net_unix_file() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/net/unix", O_RDONLY, 0);
+    int src = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/net/unix", O_RDONLY, 0);
     if (src < 0) return nullptr;
-    int dst = (int) syscall(__NR_memfd_create, "m", 0);
-    if (dst < 0) { close(src); return nullptr; }
+    int dst = (int) raw_syscall2(RS_MEMFD_CREATE, (long) "m", 0);
+    if (dst < 0) { raw_syscall1(RS_CLOSE, src); return nullptr; }
     FILE* sf = fdopen(src, "r");
-    if (!sf) { close(src); close(dst); return nullptr; }
+    if (!sf) { raw_syscall1(RS_CLOSE, src); raw_syscall1(RS_CLOSE, dst); return nullptr; }
     char line[512];
     while (fgets(line, sizeof(line), sf)) {
         if (is_our_socket_line(line)) continue;
@@ -189,12 +190,12 @@ static FILE* filter_net_unix_file() {
 }
 
 static int filter_net_unix_fd() {
-    int src = (int) syscall(__NR_openat, -100, "/proc/net/unix", O_RDONLY, 0);
+    int src = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/net/unix", O_RDONLY, 0);
     if (src < 0) return -1;
-    int dst = (int) syscall(__NR_memfd_create, "m", 0);
-    if (dst < 0) { close(src); return -1; }
+    int dst = (int) raw_syscall2(RS_MEMFD_CREATE, (long) "m", 0);
+    if (dst < 0) { raw_syscall1(RS_CLOSE, src); return -1; }
     FILE* sf = fdopen(src, "r");
-    if (!sf) { close(src); close(dst); return -1; }
+    if (!sf) { raw_syscall1(RS_CLOSE, src); raw_syscall1(RS_CLOSE, dst); return -1; }
     char line[512];
     while (fgets(line, sizeof(line), sf)) {
         if (is_our_socket_line(line)) continue;
@@ -273,22 +274,16 @@ static int hook_openat(int dirfd, const char* p, int flags, ...) {
 static DIR* hook_opendir(const char* p) {
     if (p && strstr(p, "/map_files")) { errno = ENOENT; return nullptr; }
     if (is_fd_dir(p)) {
-        /* return an empty fd listing — anti-cheat must not see memfd */
-        int dst = (int) syscall(__NR_memfd_create, "m", 0);
-        if (dst >= 0) {
-            return fdopendir(dst);
-        }
+        int dst = (int) raw_syscall2(RS_MEMFD_CREATE, (long) "m", 0);
+        if (dst >= 0) return fdopendir(dst);
         errno = ENOENT;
         return nullptr;
     }
     return g_orig_opendir ? g_orig_opendir(p) : nullptr;
 }
 static ssize_t hook_readlinkat(int dirfd, const char* p, char* buf, size_t n) {
-    if (p && (strstr(p, "/proc/self/exe") || strstr(p, "/proc/self/fd/"))) {
-        if (strstr(p, "/proc/self/fd/")) {
-            /* could be memfd — return empty */
-            if (buf && n > 0) { buf[0] = 0; return 0; }
-        }
+    if (p && strstr(p, "/proc/self/fd/")) {
+        if (buf && n > 0) { buf[0] = 0; return 0; }
     }
     return g_orig_readlinkat ? g_orig_readlinkat(dirfd, p, buf, n) : -1;
 }
@@ -305,21 +300,15 @@ static int hook_access(const char* p, int mode) {
     return g_orig_access ? g_orig_access(p, mode) : -1;
 }
 static long hook_ptrace(int req, ...) {
-    /* always deny — anti-cheat must not ptrace us */
     errno = EPERM;
     return -1;
 }
 static int hook_kill(pid_t pid, int sig) {
-    if (pid == getpid() && (sig == SIGKILL || sig == SIGTERM)) {
-        /* self-kill attempt — ignore */
-        return 0;
-    }
+    if (pid == getpid() && (sig == SIGKILL || sig == SIGTERM)) return 0;
     return g_orig_kill ? g_orig_kill(pid, sig) : -1;
 }
 static int hook_tgkill(pid_t tgid, pid_t tid, int sig) {
-    if (tgid == getpid() && (sig == SIGKILL || sig == SIGTERM)) {
-        return 0;
-    }
+    if (tgid == getpid() && (sig == SIGKILL || sig == SIGTERM)) return 0;
     return g_orig_tgkill ? g_orig_tgkill(tgid, tid, sig) : -1;
 }
 
@@ -343,7 +332,7 @@ static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info*, size_t, void*), 
 static int g_mem_fd = -1;
 static bool mem_pwrite(uintptr_t addr, const void* data, size_t n) {
     if (g_mem_fd < 0) {
-        g_mem_fd = (int) syscall(__NR_openat, -100, "/proc/self/mem", O_RDWR, 0);
+        g_mem_fd = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/self/mem", O_RDWR, 0);
         if (g_mem_fd < 0) return false;
     }
     ssize_t r = pwrite(g_mem_fd, data, n, (off_t) addr);
@@ -393,6 +382,29 @@ static int patch_got_for(uintptr_t target, void* hook) {
     return ctx.count;
 }
 
+/* ---- periodic GOT re-patch thread ---- */
+static void* got_repatch_thread(void*) {
+    while (1) {
+        sleep(2);
+        if (g_orig_fopen)   patch_got_for((uintptr_t) g_orig_fopen,   (void*) hook_fopen);
+        if (g_orig_fopen64) patch_got_for((uintptr_t) g_orig_fopen64, (void*) hook_fopen64);
+        if (g_orig_open)    patch_got_for((uintptr_t) g_orig_open,    (void*) hook_open);
+        if (g_orig_open64)  patch_got_for((uintptr_t) g_orig_open64,  (void*) hook_open64);
+        if (g_orig_openat)  patch_got_for((uintptr_t) g_orig_openat,  (void*) hook_openat);
+        if (g_orig_opendir) patch_got_for((uintptr_t) g_orig_opendir, (void*) hook_opendir);
+        if (g_orig_readlinkat) patch_got_for((uintptr_t) g_orig_readlinkat, (void*) hook_readlinkat);
+        if (g_orig_stat)    patch_got_for((uintptr_t) g_orig_stat,    (void*) hook_stat);
+        if (g_orig_lstat)   patch_got_for((uintptr_t) g_orig_lstat,   (void*) hook_lstat);
+        if (g_orig_access)  patch_got_for((uintptr_t) g_orig_access,  (void*) hook_access);
+        if (g_orig_ptrace)  patch_got_for((uintptr_t) g_orig_ptrace,  (void*) hook_ptrace);
+        if (g_orig_kill)    patch_got_for((uintptr_t) g_orig_kill,    (void*) hook_kill);
+        if (g_orig_tgkill)  patch_got_for((uintptr_t) g_orig_tgkill,  (void*) hook_tgkill);
+        if (g_orig_dl_iterate_phdr)
+            patch_got_for((uintptr_t) g_orig_dl_iterate_phdr, (void*) hook_dl_iterate_phdr);
+    }
+    return nullptr;
+}
+
 extern "C" void stealth_hooks_install() {
     g_orig_fopen          = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen");
     g_orig_fopen64        = (FILE*(*)(const char*, const char*)) dlsym(RTLD_DEFAULT, "fopen64");
@@ -407,8 +419,21 @@ extern "C" void stealth_hooks_install() {
     g_orig_ptrace         = (long(*)(int, ...))                   dlsym(RTLD_DEFAULT, "ptrace");
     g_orig_kill           = (int(*)(pid_t, int))                  dlsym(RTLD_DEFAULT, "kill");
     g_orig_tgkill         = (int(*)(pid_t, pid_t, int))           dlsym(RTLD_DEFAULT, "tgkill");
-    g_orig_dl_iterate_phdr= (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
-                              dlsym(RTLD_NEXT, "dl_iterate_phdr");
+
+    // dl_iterate_phdr fallback: RTLD_DEFAULT → RTLD_NEXT → __dl_iterate_phdr
+    g_orig_dl_iterate_phdr =
+        (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
+            dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
+    if (!g_orig_dl_iterate_phdr) {
+        g_orig_dl_iterate_phdr =
+            (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
+                dlsym(RTLD_NEXT, "dl_iterate_phdr");
+    }
+    if (!g_orig_dl_iterate_phdr) {
+        g_orig_dl_iterate_phdr =
+            (int(*)(int(*)(struct dl_phdr_info*, size_t, void*), void*))
+                dlsym(RTLD_DEFAULT, "__dl_iterate_phdr");
+    }
 
     if (g_orig_fopen)   patch_got_for((uintptr_t) g_orig_fopen,   (void*) hook_fopen);
     if (g_orig_fopen64) patch_got_for((uintptr_t) g_orig_fopen64, (void*) hook_fopen64);
@@ -425,4 +450,8 @@ extern "C" void stealth_hooks_install() {
     if (g_orig_tgkill)  patch_got_for((uintptr_t) g_orig_tgkill,  (void*) hook_tgkill);
     if (g_orig_dl_iterate_phdr)
         patch_got_for((uintptr_t) g_orig_dl_iterate_phdr, (void*) hook_dl_iterate_phdr);
+
+    pthread_t t;
+    pthread_create(&t, nullptr, got_repatch_thread, nullptr);
+    pthread_detach(t);
 }
