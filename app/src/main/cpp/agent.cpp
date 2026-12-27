@@ -1,5 +1,7 @@
 // language: C++, file: app/src/main/cpp/agent.cpp
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <jni.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -64,6 +66,24 @@ static PhantomShm g_shm_storage;
 static PhantomShm* const g_shm = &g_shm_storage;
 
 extern "C" PhantomShm* phantom_get_shm() { return g_shm; }
+
+// ---- ESP feature flags (read by gl_overlay.cpp) ----
+#define F_PLAYERS (1 << 0)
+#define F_BOX     (1 << 1)
+#define F_NAME    (1 << 2)
+#define F_HEALTH  (1 << 3)
+#define F_LINES   (1 << 4)
+#define F_LOOT    (1 << 5)
+#define F_EGG     (1 << 6)
+#define F_VEH     (1 << 7)
+#define F_RADAR   (1 << 8)
+#define F_HIDDEN  (1 << 9)
+
+static volatile int g_esp_flags     = F_PLAYERS | F_BOX | F_NAME | F_HEALTH;
+static volatile int g_radar_range_m = 250;
+
+extern "C" int phantom_esp_flags()     { return g_esp_flags; }
+extern "C" int phantom_radar_range_m() { return g_radar_range_m; }
 
 static volatile int   g_running      = 1;
 static volatile int   g_aim_enabled  = 0;
@@ -322,8 +342,6 @@ static void aim_tick() {
 
 static void fov_apply(uintptr_t cam) {
     if (!cam) return;
-    // kFovHoldMs = 0  -> keep the FOV while the toggle is ON (default)
-    // kFovHoldMs > 0  -> "pulse" mode: revert after N ms (more stealthy, feature stops after N ms)
     const uint64_t kFovHoldMs = 0;
 
     if (g_fov_original <= 0.f) {
@@ -577,6 +595,20 @@ static void apply_command(int32_t cmd, float val) {
         case 13: if (val > 10.f && val < 250.f) g_veh_dist = val; break;
         case 15: if (val > 10.f && val < 400.f) g_aim_max_dist = val; break;
         case 16: g_fov_enabled = (val > 0.5f) ? 1 : 0; break;
+
+        // ---- ESP feature flags (GL overlay) ----
+        case 20: if (val > 0.5f) g_esp_flags |=  F_PLAYERS; else g_esp_flags &= ~F_PLAYERS; break;
+        case 21: if (val > 0.5f) g_esp_flags |=  F_BOX;     else g_esp_flags &= ~F_BOX;     break;
+        case 22: if (val > 0.5f) g_esp_flags |=  F_NAME;    else g_esp_flags &= ~F_NAME;    break;
+        case 23: if (val > 0.5f) g_esp_flags |=  F_HEALTH;  else g_esp_flags &= ~F_HEALTH;  break;
+        case 24: if (val > 0.5f) g_esp_flags |=  F_LINES;   else g_esp_flags &= ~F_LINES;   break;
+        case 25: if (val > 0.5f) g_esp_flags |=  F_LOOT;    else g_esp_flags &= ~F_LOOT;    break;
+        case 26: if (val > 0.5f) g_esp_flags |=  F_EGG;     else g_esp_flags &= ~F_EGG;     break;
+        case 27: if (val > 0.5f) g_esp_flags |=  F_VEH;     else g_esp_flags &= ~F_VEH;     break;
+        case 28: if (val > 0.5f) g_esp_flags |=  F_RADAR;   else g_esp_flags &= ~F_RADAR;   break;
+        case 29: if (val >= 50.f && val <= 800.f) g_radar_range_m = (int) val; break;
+        case 30: if (val > 0.5f) g_esp_flags |=  F_HIDDEN;  else g_esp_flags &= ~F_HIDDEN;  break;
+
         default: break;
     }
 }
