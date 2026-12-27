@@ -55,8 +55,6 @@ static bool plausible(uintptr_t p) {
     return p >= 0x10000000ULL && p < 0x800000000000ULL && (p & 7) == 0;
 }
 
-// ---- FName decoding ----
-
 static bool decode_fname_entry(uintptr_t entry, char* out, int max) {
     uint16_t hdr = 0;
     if (!phantom_safe_read(entry, &hdr, 2)) return false;
@@ -78,8 +76,6 @@ static bool decode_fname_entry(uintptr_t entry, char* out, int max) {
     }
     return true;
 }
-
-// ---- GObjects detection (UEAnalyzerKitty-style) ----
 
 static bool looks_like_gobjects(uintptr_t g, int* out_layout) {
     uintptr_t chunks = 0;
@@ -111,10 +107,6 @@ static bool looks_like_gobjects(uintptr_t g, int* out_layout) {
     return false;
 }
 
-// ---- PUBG GNames profile (from MobileDumper-7 PUBG.h) ----
-
-// Pattern: "81 80 52 ? ? ? ? ? 81 80 52 ? 03 1F 2A" (Android)
-// Step: 0x1F
 static bool find_gnames_pattern(uintptr_t* out_addr) {
     static const uint8_t pattern[] = {
         0x81, 0x80, 0x52, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -157,25 +149,21 @@ static bool find_gnames_pattern(uintptr_t* out_addr) {
     if (matches.empty()) return false;
 
     for (uintptr_t m : matches) {
-        // Read 10 instructions (40 bytes) after match
         uint32_t insns[10]{};
         if (!phantom_safe_read(m, insns, sizeof(insns))) continue;
 
-        // Find ADRP and compute final address
-        // ADRP: bits [31] = 1, [28:24] = 10000, [23:5] = immhi, [30:29] = immlo
         for (int i = 0; i < 10; i++) {
             uint32_t insn = insns[i];
-            if ((insn & 0x9F000000u) != 0x90000000u) continue; // ADRP
+            if ((insn & 0x9F000000u) != 0x90000000u) continue;
             int rd = insn & 0x1F;
             uint32_t immlo = (insn >> 29) & 3;
             uint32_t immhi = (insn >> 5) & 0x7FFFF;
             int64_t imm = ((int64_t)((immhi << 2) | immlo) << 43) >> 31;
             uintptr_t page = ((m + i * 4) & ~0xFFFULL) + (uintptr_t)imm;
 
-            // Look for LDR with same register (simplified)
             for (int j = i + 1; j < 10 && j <= i + 3; j++) {
                 uint32_t insn2 = insns[j];
-                if ((insn2 & 0xFFC00000u) != 0xF9400000u) continue; // LDR
+                if ((insn2 & 0xFFC00000u) != 0xF9400000u) continue;
                 int rn = (insn2 >> 5) & 0x1F;
                 if (rn != rd) continue;
                 uint32_t imm12 = (insn2 >> 10) & 0xFFF;
@@ -188,7 +176,6 @@ static bool find_gnames_pattern(uintptr_t* out_addr) {
     return false;
 }
 
-// DecryptGNames from PUBG.h
 static void decrypt_gnames(uintptr_t* names_ptr) {
     uintptr_t p = *names_ptr;
     if (!plausible(p)) return;
@@ -215,8 +202,6 @@ static void decrypt_gnames(uintptr_t* names_ptr) {
     *names_ptr = (uintptr_t)var_5[0];
 }
 
-// ---- Scanning ----
-
 static void scan_adrp_ldr(const uint8_t* buf, size_t n, uintptr_t pcBase, std::vector<uintptr_t>& out) {
     for (size_t i = 0; i + 16 <= n; i += 4) {
         uint32_t in1;
@@ -240,8 +225,6 @@ static void scan_adrp_ldr(const uint8_t* buf, size_t n, uintptr_t pcBase, std::v
         }
     }
 }
-
-// ---- Public API ----
 
 extern "C" bool phantom_dump_offsets(uint64_t* out_uw, uint64_t* out_gn, uint64_t* out_go) {
     g_segs.clear();
@@ -270,7 +253,6 @@ extern "C" bool phantom_dump_offsets(uint64_t* out_uw, uint64_t* out_gn, uint64_
     uintptr_t gobjects_addr = 0, gnames_addr = 0, world_addr = 0;
     int gobjects_layout = 0;
 
-    // Step 1: find GObjects (unencrypted)
     for (uintptr_t t : targets) {
         if (looks_like_gobjects(t, &gobjects_layout)) {
             gobjects_addr = t;
@@ -278,9 +260,7 @@ extern "C" bool phantom_dump_offsets(uint64_t* out_uw, uint64_t* out_gn, uint64_
         }
     }
 
-    // Step 2: find GNames via PUBG pattern scan
     if (!find_gnames_pattern(&gnames_addr)) {
-        // Fallback: try structural chain on targets
         for (uintptr_t t : targets) {
             uintptr_t p1 = 0, p2 = 0, p3 = 0;
             if (!phantom_safe_read(t, &p1, 8) || !plausible(p1)) continue;
@@ -296,17 +276,14 @@ extern "C" bool phantom_dump_offsets(uint64_t* out_uw, uint64_t* out_gn, uint64_
         }
     }
 
-    // Step 3: decrypt GNames (PUBG-specific)
     if (gnames_addr) {
         decrypt_gnames(&gnames_addr);
     }
 
-    // Step 4: find UWorld via GObjects scan
     if (gobjects_addr) {
         uintptr_t objs = 0; uint32_t num = 0;
-        uintptr_t objects_off = (gobjects_layout == 0x10) ? 0x10 : 0x10;
         uintptr_t num_off = (gobjects_layout == 0x10) ? 0x18 : 0x1C;
-        phantom_safe_read(gobjects_addr + objects_off, &objs, 8);
+        phantom_safe_read(gobjects_addr + 0x10, &objs, 8);
         phantom_safe_read(gobjects_addr + num_off, &num, 4);
         if (plausible(objs) && num > 0 && num < 2000000) {
             for (uint32_t i = 0; i < std::min(num, 20000U); i++) {
