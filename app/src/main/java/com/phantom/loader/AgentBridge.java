@@ -1,25 +1,54 @@
+// language: Java, file: app/src/main/java/com/phantom/loader/AgentBridge.java
 package com.phantom.loader;
 
 import android.content.Context;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.os.SystemClock;
+
+import java.io.BufferedReader;
+import java.io.FileInputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class AgentBridge {
     public static final int FRAME_SIZE = 17464;
     private static final int MAGIC = 0x5048414E;
 
-    private static LocalSocket sStateSock;
-    private static LocalSocket sCtlSock;
+    // ---- PhantomShm layout — must match app/src/main/cpp/phantom_shm.h ----
+    private static final int OFF_MAGIC = 0, OFF_SEQ = 4, OFF_ATTACHED = 8, OFF_PID = 12;
+    private static final int OFF_MODULE = 16, OFF_WORLD = 24, OFF_PC = 32, OFF_CAM = 40;
+    private static final int OFF_CAMPOS = 48, OFF_CAMROT = 60, OFF_FOV = 72;
+    private static final int OFF_TEAM = 76, OFF_PCOUNT = 80, OFF_LCOUNT = 84, OFF_VCOUNT = 88;
+    private static final int OFF_STAGE = 120, OFF_PLAYERS = 184;
+    private static final int P_SIZE = 152;
+    private static final int P_WX = 8, P_WY = 12, P_WZ = 16;
+    private static final int P_DIST = 20, P_ANGLE = 24, P_DX = 28, P_DY = 32;
+    private static final int P_HEALTH = 36, P_TEAM = 40, P_VISIBLE = 44, P_IS_BOT = 48;
+    private static final int P_NAME = 52;
+    private static final int P_HX = 116, P_HY = 120, P_FX = 124, P_FY = 128;
+    private static final int P_CHEST_WX = 132, P_CHEST_WY = 136, P_CHEST_WZ = 140;
+    private static final int P_CHEST_DX = 144, P_CHEST_DY = 148;
+    private static final int L_SIZE = 48, L_DIST = 8, L_TYPE = 12, L_LABEL = 16;
+    private static final int V_SIZE = 44, V_DIST = 8, V_LABEL = 12;
+
+    private static LocalSocket sStateSock, sCtlSock;
     private static OutputStream sCtlOut;
     private static volatile boolean sStarted;
+    private static volatile boolean sRunning = true;
     private static volatile int sLastSeq = -1;
-    private static volatile long sLastViewportMs = 0;
+    private static volatile long sLastFrameMs = 0L;
+    private static volatile long sLastCtlTryMs = 0L;
+    private static volatile long sLastViewportMs = 0L;
+    private static volatile long sLastSyncMs = 0L;
+    private static volatile boolean sNeedSync = true;
+    private static volatile String sCtlPath = null;
 
     private AgentBridge() {}
 
@@ -27,74 +56,66 @@ public final class AgentBridge {
         if (sStarted) return;
         sStarted = true;
         try {
-            String prefix = readBootPrefix();
-            int h = hashBootPrefix(prefix);
-            String statePath = String.format("s%08x_s", h);
-            String ctlPath   = String.format("s%08x_c", h);
+            int h = hashBootPrefix(readBootPrefix());
+            final String statePath = String.format("s%08x_s", h);
+            final String ctlPath = String.format("s%08x_c", h);
             Thread t = new Thread(() -> runLoop(statePath, ctlPath), "bg-worker-1");
             t.setDaemon(true);
             t.start();
+            Diag.set("bridge", "started");
         } catch (Throwable t) {
-            Diag.set("bridge.start", String.valueOf(t));
-        }
-    }
-
-    public static boolean alive() {
-        try {
-            return sStarted && sStateSock != null && sStateSock.isConnected();
-        } catch (Throwable t) {
-            return false;
+            Diag.set("bridge", "start_failed:" + t.getClass().getSimpleName());
         }
     }
 
     public static void stop() {
+        sRunning = false;
         try { if (sStateSock != null) sStateSock.close(); } catch (Throwable ignored) {}
         try { if (sCtlSock != null) sCtlSock.close(); } catch (Throwable ignored) {}
         sStateSock = null;
         sCtlSock = null;
         sCtlOut = null;
-        sStarted = false;
     }
 
+    public static boolean alive() {
+        return sLastFrameMs != 0L && (SystemClock.elapsedRealtime() - sLastFrameMs) < 2000L;
+    }
+
+    // ------------------------------------------------------------------ loop
     private static void runLoop(String statePath, String ctlPath) {
-        try { Thread.currentThread().setName(Stealth.nextThreadName()); } catch (Throwable ignored) {}
-
-        for (int attempt = 0; attempt < 30 && sCtlOut == null; attempt++) {
-            try {
-                sCtlSock = new LocalSocket();
-                sCtlSock.connect(new LocalSocketAddress(ctlPath, LocalSocketAddress.Namespace.ABSTRACT));
-                sCtlOut = sCtlSock.getOutputStream();
-            } catch (Throwable t) {
-                try { Thread.sleep(200); } catch (InterruptedException ignored) {}
-                try { if (sCtlSock != null) sCtlSock.close(); } catch (Throwable ignored) {}
-                sCtlSock = null;
-                sCtlOut = null;
-            }
-        }
-        if (sCtlOut == null) Diag.set("bridge.ctl", "connect_failed");
-
+        sCtlPath = ctlPath;
         byte[] buf = new byte[FRAME_SIZE];
-        while (true) {
+        while (sRunning) {
+            if (sCtlOut == null) tryConnectCtl();
             try {
                 if (sStateSock == null || !sStateSock.isConnected()) {
                     sStateSock = new LocalSocket();
-                    sStateSock.connect(new LocalSocketAddress(statePath, LocalSocketAddress.Namespace.ABSTRACT));
+                    sStateSock.connect(new LocalSocketAddress(statePath,
+                            LocalSocketAddress.Namespace.ABSTRACT));
                 }
                 InputStream is = sStateSock.getInputStream();
                 int got = readFull(is, buf, FRAME_SIZE);
                 if (got == FRAME_SIZE) {
                     parse(ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN));
+                    sLastFrameMs = SystemClock.elapsedRealtime();
+                    if (sNeedSync && sCtlOut != null) pushConfig();
                 } else {
-                    try { sStateSock.close(); } catch (Throwable ignored) {}
-                    sStateSock = null;
-                    try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+                    closeState();
+                    Thread.sleep(100);
                 }
             } catch (Throwable t) {
-                try { if (sStateSock != null) sStateSock.close(); } catch (Throwable ignored) {}
-                sStateSock = null;
+                Diag.set("bridge", t.getClass().getSimpleName());
+                closeState();
+                sNeedSync = true; // native restarted? re-push config on next frame
                 try { Thread.sleep(150); } catch (InterruptedException ignored) {}
             }
         }
+    }
+
+    private static void closeState() {
+        try { if (sStateSock != null) sStateSock.close(); } catch (Throwable ignored) {}
+        sStateSock = null;
+        sNeedSync = true;
     }
 
     private static int readFull(InputStream is, byte[] buf, int n) {
@@ -111,66 +132,238 @@ public final class AgentBridge {
         return got;
     }
 
+    // --------------------------------------------------------------- parse
     private static void parse(ByteBuffer b) {
-        int magic = b.getInt(0);
-        if (magic != MAGIC) return;
-        int seq = b.getInt(4);
+        if (b.getInt(OFF_MAGIC) != MAGIC) return;
+        int seq = b.getInt(OFF_SEQ);
         if (seq == sLastSeq) return;
         sLastSeq = seq;
-        try {
-            LiveState.update(b);
-        } catch (Throwable ignored) {}
+
+        int pCount = b.getInt(OFF_PCOUNT);
+        int lCount = b.getInt(OFF_LCOUNT);
+        int vCount = b.getInt(OFF_VCOUNT);
+
+        Diag.attached = b.getInt(OFF_ATTACHED) != 0;
+        Diag.pid = b.getInt(OFF_PID);
+        Diag.moduleBase = b.getLong(OFF_MODULE);
+        Diag.world = b.getLong(OFF_WORLD);
+        Diag.pc = b.getLong(OFF_PC);
+        Diag.cam = b.getLong(OFF_CAM);
+        Diag.players = pCount;
+        Diag.loot = lCount;
+        Diag.vehicles = vCount;
+        Diag.stage = readStr(b, OFF_STAGE, 63);
+
+        EspState.cameraAddress = b.getLong(OFF_CAM);
+        EspState.moduleBase = b.getLong(OFF_MODULE);
+        EspState.cameraPos = new EspState.Vec3(
+                b.getFloat(OFF_CAMPOS), b.getFloat(OFF_CAMPOS + 4), b.getFloat(OFF_CAMPOS + 8));
+        EspState.cameraRot = new EspState.Rot(
+                b.getFloat(OFF_CAMROT), b.getFloat(OFF_CAMROT + 4), b.getFloat(OFF_CAMROT + 8));
+        EspState.cameraFov = b.getFloat(OFF_FOV);
+        EspState.localTeam = b.getInt(OFF_TEAM);
+
+        int pN = Math.max(0, Math.min(pCount, 64));
+        List<EspState.Player> ps = new ArrayList<>(pN);
+        int base = OFF_PLAYERS;
+        for (int i = 0; i < pN; i++) {
+            int o = base + i * P_SIZE;
+            EspState.Player p = new EspState.Player();
+            p.worldX = b.getFloat(o + P_WX);
+            p.worldY = b.getFloat(o + P_WY);
+            p.worldZ = b.getFloat(o + P_WZ);
+            p.distanceMeters = b.getFloat(o + P_DIST);
+            p.angleFromCrosshair = b.getFloat(o + P_ANGLE);
+            p.deltaX = b.getFloat(o + P_DX);
+            p.deltaY = b.getFloat(o + P_DY);
+            p.health = b.getInt(o + P_HEALTH);
+            p.teamId = b.getInt(o + P_TEAM);
+            p.visible = b.getInt(o + P_VISIBLE) != 0;
+            p.isBot = b.getInt(o + P_IS_BOT) != 0;
+            p.name = readStr(b, o + P_NAME, 63);
+            p.headX = b.getFloat(o + P_HX);
+            p.headY = b.getFloat(o + P_HY);
+            p.footX = b.getFloat(o + P_FX);
+            p.footY = b.getFloat(o + P_FY);
+            p.chestWX = b.getFloat(o + P_CHEST_WX);
+            p.chestWY = b.getFloat(o + P_CHEST_WY);
+            p.chestWZ = b.getFloat(o + P_CHEST_WZ);
+            p.chestDX = b.getFloat(o + P_CHEST_DX);
+            p.chestDY = b.getFloat(o + P_CHEST_DY);
+            ps.add(p);
+        }
+        EspState.publishPlayers(ps.toArray(new EspState.Player[0]));
+
+        int lbase = base + 64 * P_SIZE;
+        int lN = Math.max(0, Math.min(lCount, 128));
+        List<EspState.Loot> ls = new ArrayList<>(lN);
+        for (int i = 0; i < lN; i++) {
+            int o = lbase + i * L_SIZE;
+            EspState.Loot l = new EspState.Loot();
+            l.screenX = b.getFloat(o);
+            l.screenY = b.getFloat(o + 4);
+            l.distanceMeters = b.getFloat(o + L_DIST);
+            l.type = b.getInt(o + L_TYPE);
+            l.label = readStr(b, o + L_LABEL, 31);
+            ls.add(l);
+        }
+        EspState.publishLoot(ls.toArray(new EspState.Loot[0]));
+
+        int vbase = lbase + 128 * L_SIZE;
+        int vN = Math.max(0, Math.min(vCount, 32));
+        List<EspState.Vehicle> vs = new ArrayList<>(vN);
+        for (int i = 0; i < vN; i++) {
+            int o = vbase + i * V_SIZE;
+            EspState.Vehicle v = new EspState.Vehicle();
+            v.screenX = b.getFloat(o);
+            v.screenY = b.getFloat(o + 4);
+            v.distanceMeters = b.getFloat(o + V_DIST);
+            v.label = readStr(b, o + V_LABEL, 31);
+            vs.add(v);
+        }
+        EspState.publishVehicles(vs.toArray(new EspState.Vehicle[0]));
     }
 
-    private static void send(int cmd, float value) {
-        if (sCtlOut == null) return;
+    private static String readStr(ByteBuffer b, int off, int max) {
+        int n = 0;
+        while (n < max && b.get(off + n) != 0) n++;
+        byte[] tmp = new byte[n];
+        for (int i = 0; i < n; i++) tmp[i] = b.get(off + i);
+        return new String(tmp, StandardCharsets.UTF_8);
+    }
+
+    // ------------------------------------------------------------- control
+    private static void tryConnectCtl() {
+        String ctlPath = sCtlPath;
+        if (ctlPath == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - sLastCtlTryMs < 400L) return;
+        sLastCtlTryMs = now;
+        try {
+            LocalSocket s = new LocalSocket();
+            s.connect(new LocalSocketAddress(ctlPath, LocalSocketAddress.Namespace.ABSTRACT));
+            sCtlSock = s;
+            sCtlOut = s.getOutputStream();
+            sNeedSync = true;
+            Diag.set("ctl", "connected");
+        } catch (Throwable t) {
+            try { if (sCtlSock != null) sCtlSock.close(); } catch (Throwable ignored) {}
+            sCtlSock = null;
+            sCtlOut = null;
+        }
+    }
+
+    private static void closeCtl() {
+        try { if (sCtlSock != null) sCtlSock.close(); } catch (Throwable ignored) {}
+        sCtlSock = null;
+        sCtlOut = null;
+        sNeedSync = true;
+    }
+
+    private static boolean sendRaw(int cmd, float value) {
+        OutputStream out = sCtlOut;
+        if (out == null) return false;
         try {
             ByteBuffer pkt = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
             pkt.putInt(cmd);
             pkt.putFloat(value);
-            sCtlOut.write(pkt.array());
-        } catch (Throwable ignored) {}
-    }
-
-    public static void setAim(boolean on)              { send(AgentCmd.AIM_ENABLE, on ? 1f : 0f); }
-    public static void setAimFov(float f)              { send(AgentCmd.AIM_FOV, f); }
-    public static void setAimTarget(int t)             { send(AgentCmd.AIM_TARGET, t); }
-    public static void setMaxDist(float m)             { send(AgentCmd.MAX_DIST, m); }
-    public static void setLootDist(float m)            { send(AgentCmd.LOOT_DIST, m); }
-    public static void setVehDist(float m)             { send(AgentCmd.VEH_DIST, m); }
-    public static void setAimMaxDist(float m)          { send(AgentCmd.AIM_MAX_DIST, m); }
-    public static void flipAimSign()                   { send(AgentCmd.FLIP_SIGN, 0f); }
-    public static void dumpOffsets()                   { send(AgentCmd.DUMP, 0f); }
-    public static void setCameraFov(float f)           { send(AgentCmd.CAM_FOV, f); }
-    public static void setCameraFovEnabled(boolean on) { send(AgentCmd.CAM_FOV_ENABLE, on ? 1f : 0f); }
-    public static void setAimPlayersOnly(boolean on)   { send(AgentCmd.AIM_PLAYERS_ONLY, on ? 1f : 0f); }
-
-    public static void writeViewport(int w, int h) {
-        long now = System.currentTimeMillis();
-        if (now - sLastViewportMs < 500) return;
-        sLastViewportMs = now;
-        if (w > 100 && w < 10000) send(AgentCmd.SET_W, (float) w);
-        if (h > 100 && h < 10000) send(AgentCmd.SET_H, (float) h);
-    }
-
-    private static String readBootPrefix() {
-        try {
-            byte[] raw = Files.readAllBytes(Paths.get("/proc/sys/kernel/random/boot_id"));
-            String full = new String(raw, java.nio.charset.StandardCharsets.UTF_8).trim();
-            int dash = full.indexOf('-');
-            return dash >= 0 ? full.substring(0, dash) : full;
+            out.write(pkt.array());
+            out.flush();
+            return true;
         } catch (Throwable t) {
-            return "";
+            closeCtl();
+            return false;
         }
     }
 
+    private static void send(int cmd, float value) {
+        if (sCtlOut == null) tryConnectCtl();
+        if (!sendRaw(cmd, value)) return;
+        if (sNeedSync && sCtlOut != null) pushConfig();
+    }
+
+    /** Push every persisted setting to native. Runs on first frame and after every reconnect. */
+    private static void pushConfig() {
+        if (sCtlOut == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - sLastSyncMs < 250L) return;
+        sLastSyncMs = now;
+
+        boolean ok = true;
+        ok &= sendRaw(1,  LiveState.getBool("aim_enabled", false) ? 1f : 0f);
+        ok &= sendRaw(3,  LiveState.getInt("aim_fov", 15));
+        boolean head = LiveState.getBool("aim_head", true);
+        boolean chest = LiveState.getBool("aim_chest", false);
+        ok &= sendRaw(10, (head && chest) ? 2 : (chest ? 1 : (head ? 0 : -1)));
+        ok &= sendRaw(4,  LiveState.getInt("esp_max_dist", 150));
+        ok &= sendRaw(12, LiveState.getInt("esp_loot_dist", 150));
+        ok &= sendRaw(13, LiveState.getInt("esp_veh_dist", 200));
+        ok &= sendRaw(15, LiveState.getInt("aim_max_dist", 60));
+        ok &= sendRaw(7,  LiveState.getInt("ipad_fov", 90));
+        ok &= sendRaw(11, LiveState.getBool("aim_players_only", false) ? 1f : 0f);
+        ok &= sendRaw(16, LiveState.getBool("ipad_fov_enabled", false) ? 1f : 0f);
+
+        sNeedSync = !ok;
+        if (ok) Diag.set("sync", "ok");
+    }
+
+    // ------------------------------------------------------------- setters
+    // ESP
+    public static void setEspEnable(boolean on) { send(1, on ? 1f : 0f); }
+    public static void setMaxDist(int m)   { if (m < 10) m = 10; if (m > 250) m = 250; send(4, (float) m); }
+    public static void setLootDist(int m)  { if (m < 10) m = 10; if (m > 250) m = 250; send(12, (float) m); }
+    public static void setVehDist(int m)   { if (m < 10) m = 10; if (m > 250) m = 250; send(13, (float) m); }
+
+    // AIM
+    public static void setAim(boolean on)         { send(1, on ? 1f : 0f); }
+    public static void setAimEnable(boolean on)   { setAim(on); }
+    public static void setAimFov(float deg)       { if (deg < 1f) deg = 1f; if (deg > 360f) deg = 360f; send(3, deg); }
+    public static void setAimFov(int deg)         { setAimFov((float) deg); }
+    public static void setAimTarget(int t)        { if (t < -1) t = -1; if (t > 2) t = 2; send(10, (float) t); }
+    public static void setAimPlayersOnly(boolean on) { send(11, on ? 1f : 0f); }
+    public static void setAimMaxDist(int m)       { if (m < 10) m = 10; if (m > 400) m = 400; send(15, (float) m); }
+    public static void flipAimSign()              { send(5, 1f); }
+    public static void flipSign()                 { send(5, 1f); }
+
+    // CAMERA FOV
+    public static void setCameraFov(int deg)   { if (deg < 80) deg = 80; if (deg > 110) deg = 110; send(7, (float) deg); }
+    public static void setCameraFov(float deg) { if (deg < 80f) deg = 80f; if (deg > 110f) deg = 110f; send(7, deg); }
+    public static void setCamFov(float deg)    { setCameraFov(deg); }
+    public static void setCameraFovEnabled(boolean on) { send(16, on ? 1f : 0f); }
+
+    // SCREEN
+    public static void writeViewport(int w, int h) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - sLastViewportMs < 500L) return;
+        sLastViewportMs = now;
+        if (w > 100 && w < 10000) send(8, (float) w);
+        if (h > 100 && h < 10000) send(9, (float) h);
+    }
+
+    // MISC
+    public static void dumpOffsets() { send(6, 1f); }
+
+    // ---------------------------------------------------------- boot_id hash
+    private static String readBootPrefix() {
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                new FileInputStream("/proc/sys/kernel/random/boot_id"), StandardCharsets.UTF_8))) {
+            String s = r.readLine();
+            if (s != null) {
+                int dash = s.indexOf('-');
+                return dash >= 0 ? s.substring(0, dash) : s.trim();
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     private static int hashBootPrefix(String s) {
-        if (s == null) return 0;
         int h = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '-' || c == '\n') break;
-            h = h * 31 + c;
+        if (s != null) {
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '-' || c == '\n') break;
+                h = h * 31 + c;
+            }
         }
         return h;
     }
