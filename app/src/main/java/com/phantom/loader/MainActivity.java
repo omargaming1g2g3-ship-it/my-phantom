@@ -1,3 +1,4 @@
+// language: Java, file: app/src/main/java/com/phantom/loader/MainActivity.java
 package com.phantom.loader;
 
 import android.app.Activity;
@@ -31,8 +32,16 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        d = getResources().getDisplayMetrics().density;
+        try {
+            d = getResources().getDisplayMetrics().density;
+            buildFullUi();
+        } catch (Throwable t) {
+            android.util.Log.e("PhantomMain", "UI build failed", t);
+            showFallbackUi(t);
+        }
+    }
 
+    private void buildFullUi() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF05070B);
 
@@ -114,6 +123,21 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    private void showFallbackUi(Throwable t) {
+        try {
+            TextView tv = new TextView(this);
+            tv.setText("PHANTOM\n\nInit error:\n" + t.getClass().getSimpleName()
+                    + "\n" + String.valueOf(t.getMessage()));
+            tv.setTextColor(Color.WHITE);
+            tv.setBackgroundColor(Color.BLACK);
+            tv.setTextSize(16f);
+            tv.setPadding(48, 48, 48, 48);
+            setContentView(tv);
+        } catch (Throwable ignored) {
+            // Last resort — nothing more we can do
+        }
+    }
+
     private Button makePrimaryButton(String text) {
         Button b = new Button(this);
         b.setText(text);
@@ -192,12 +216,18 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "PUBG not found", Toast.LENGTH_SHORT).show();
             return;
         }
-        Intent svc = new Intent(this, OverlayService.class);
-        svc.putExtra("target_pkg", pendingPkg);
-        startForegroundService(svc);
-        if (!SandboxLauncher.launch(this, pendingPkg)) {
-            Toast.makeText(this, "Launch failed: " + pendingPkg, Toast.LENGTH_LONG).show();
-            stopService(svc);
+        try {
+            Intent svc = new Intent(this, OverlayService.class);
+            svc.putExtra("target_pkg", pendingPkg);
+            startForegroundService(svc);
+            if (!SandboxLauncher.launch(this, pendingPkg)) {
+                Toast.makeText(this, "Launch failed: " + pendingPkg, Toast.LENGTH_LONG).show();
+                stopService(svc);
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this,
+                "Launch error: " + t.getClass().getSimpleName(),
+                Toast.LENGTH_LONG).show();
         }
     }
 }
