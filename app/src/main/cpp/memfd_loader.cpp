@@ -80,19 +80,13 @@ static LoadedElf load_elf_anonymous(const uint8_t* data, size_t size) {
     if (dyn) {
         const Elf64_Rela* rela = nullptr;
         size_t rela_count = 0;
-        const Elf64_Sym* symtab = nullptr;
-        const char* strtab = nullptr;
-
         for (const Elf64_Dyn* d = dyn; d->d_tag != DT_NULL; d++) {
             switch (d->d_tag) {
                 case DT_RELA: rela = (const Elf64_Rela*)(image + d->d_un.d_ptr); break;
                 case DT_RELASZ: rela_count = d->d_un.d_val / sizeof(Elf64_Rela); break;
-                case DT_SYMTAB: symtab = (const Elf64_Sym*)(image + d->d_un.d_ptr); break;
-                case DT_STRTAB: strtab = (const char*)(image + d->d_un.d_ptr); break;
                 default: break;
             }
         }
-
         for (size_t i = 0; i < rela_count; i++) {
             uint32_t type = ELF64_R_TYPE(rela[i].r_info);
             uintptr_t target = (uintptr_t)(image + rela[i].r_offset);
@@ -117,6 +111,20 @@ static LoadedElf load_elf_anonymous(const uint8_t* data, size_t size) {
     }
 
     __builtin___clear_cache((char*)base, (char*)(base + total_size));
+
+    // Wipe ELF header
+    memset(base, 0, sizeof(Elf64_Ehdr));
+    // Wipe program headers
+    if (data && ehdr->e_phoff + (size_t)ehdr->e_phnum * ehdr->e_phentsize <= size) {
+        memset(base + ehdr->e_phoff, 0, (size_t)ehdr->e_phnum * ehdr->e_phentsize);
+    }
+    // Wipe dynamic section
+    if (dyn && (uintptr_t)dyn >= (uintptr_t)base &&
+        (uintptr_t)dyn + sizeof(Elf64_Dyn) <= (uintptr_t)(base + total_size)) {
+        size_t dyn_size = 0;
+        for (const Elf64_Dyn* d = dyn; d->d_tag != DT_NULL; d++) dyn_size += sizeof(Elf64_Dyn);
+        if (dyn_size > 0) memset((void*)dyn, 0, dyn_size);
+    }
 
     result.base = base;
     result.size = total_size;
@@ -150,8 +158,6 @@ extern "C" void* phantom_dlopen_mem(const uint8_t* enc, size_t sz, const char* n
         __android_log_print(ANDROID_LOG_ERROR, TAG, "ELF load failed");
         return nullptr;
     }
-
-    memset(le.base, 0, sizeof(Elf64_Ehdr));
 
     return le.base;
 }
