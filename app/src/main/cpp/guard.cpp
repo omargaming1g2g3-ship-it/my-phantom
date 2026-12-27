@@ -38,10 +38,10 @@ static bool tracer_pid() {
     int fd = raw_open_ro("/proc/self/status");
     if (fd < 0) return false;
     char buf[1024];
-    long n = raw_read_fd(fd, buf, sizeof(buf) - 1);
+    long nread = raw_read_fd(fd, buf, sizeof(buf) - 1);
     raw_close_fd(fd);
-    if (n <= 0) return false;
-    buf[n] = 0;
+    if (nread <= 0) return false;
+    buf[nread] = 0;
     const char* tp = strstr(buf, "TracerPid:");
     if (!tp) return false;
     tp += 10;
@@ -80,17 +80,18 @@ static bool frida_maps() {
     int fd = raw_open_ro("/proc/self/maps");
     if (fd < 0) return false;
     char buf[4096];
-    long n = raw_read_fd(fd, buf, sizeof(buf) - 1);
+    long nread = raw_read_fd(fd, buf, sizeof(buf) - 1);
     raw_close_fd(fd);
-    if (n <= 0) return false;
-    buf[n] = 0;
-    const char* n[] = {
+    if (nread <= 0) return false;
+    buf[nread] = 0;
+
+    const char* patterns[] = {
         "frida-agent", "frida-agent-32", "frida-agent-64",
         "gum-js-loop", "gmain", "gdbus", "linjector",
         "frida-gadget", "gadget.so", "libfrida", nullptr
     };
-    for (int i = 0; n[i]; ++i)
-        if (strstr(buf, n[i])) return true;
+    for (int i = 0; patterns[i]; ++i)
+        if (strstr(buf, patterns[i])) return true;
     return false;
 }
 
@@ -104,15 +105,15 @@ struct LinuxDirent64 {
 };
 
 static bool frida_threads() {
-    int fd = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/self/task", 0x10000 /*O_DIRECTORY*/, 0);
+    int fd = (int) raw_syscall4(RS_OPENAT, -100, (long) "/proc/self/task", 0x10000, 0);
     if (fd < 0) return false;
 
     char buf[4096];
     bool found = false;
-    long n;
-    while ((n = raw_syscall3(RS_GETDENTS64, fd, (long) buf, sizeof(buf))) > 0) {
+    long nread;
+    while ((nread = raw_syscall3(RS_GETDENTS64, fd, (long) buf, sizeof(buf))) > 0) {
         long pos = 0;
-        while (pos < n) {
+        while (pos < nread) {
             auto* d = (LinuxDirent64*)(buf + pos);
             if (d->d_name[0] >= '0' && d->d_name[0] <= '9') {
                 char path[128];
@@ -145,10 +146,10 @@ static bool xposed_maps() {
     int fd = raw_open_ro("/proc/self/maps");
     if (fd < 0) return false;
     char buf[4096];
-    long n = raw_read_fd(fd, buf, sizeof(buf) - 1);
+    long nread = raw_read_fd(fd, buf, sizeof(buf) - 1);
     raw_close_fd(fd);
-    if (n <= 0) return false;
-    buf[n] = 0;
+    if (nread <= 0) return false;
+    buf[nread] = 0;
     if (strstr(buf, "XposedBridge") || strstr(buf, "xposed") ||
         strstr(buf, "substrate") || strstr(buf, "LSPosed") ||
         strstr(buf, "riru") || strstr(buf, "zygisk") ||
@@ -176,10 +177,10 @@ static bool task_tracer() {
 
     char buf[4096];
     bool found = false;
-    long n;
-    while ((n = raw_syscall3(RS_GETDENTS64, fd, (long) buf, sizeof(buf))) > 0) {
+    long nread;
+    while ((nread = raw_syscall3(RS_GETDENTS64, fd, (long) buf, sizeof(buf))) > 0) {
         long pos = 0;
-        while (pos < n) {
+        while (pos < nread) {
             auto* d = (LinuxDirent64*)(buf + pos);
             if (d->d_name[0] >= '0' && d->d_name[0] <= '9') {
                 char path[128];
