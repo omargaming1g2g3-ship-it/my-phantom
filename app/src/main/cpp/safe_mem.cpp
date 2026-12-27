@@ -1,8 +1,8 @@
 // language: C++, file: app/src/main/cpp/safe_mem.cpp
 #define _GNU_SOURCE
 #include "safe_mem.h"
+#include "syscall_raw.h"
 #include <sys/uio.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 #include <link.h>
 #include <cstring>
@@ -12,8 +12,9 @@ bool phantom_safe_read(uintptr_t addr, void* buf, size_t n) {
     if (addr < 0x10000ULL) return false;
     struct iovec local  = { buf, n };
     struct iovec remote = { (void*) addr, n };
-    ssize_t r = syscall(__NR_process_vm_readv, 0, &local, 1, &remote, 1, 0);
-    return r == (ssize_t) n;
+    long r = raw_syscall6(RS_PROCESS_VM_READV,
+                          0, (long)&local, 1, (long)&remote, 1, 0);
+    return r == (long) n;
 }
 
 bool phantom_safe_write(uintptr_t addr, const void* buf, size_t n) {
@@ -21,8 +22,9 @@ bool phantom_safe_write(uintptr_t addr, const void* buf, size_t n) {
     if (addr < 0x10000ULL) return false;
     struct iovec local  = { (void*) buf, n };
     struct iovec remote = { (void*) addr, n };
-    ssize_t r = syscall(__NR_process_vm_writev, 0, &local, 1, &remote, 1, 0);
-    return r == (ssize_t) n;
+    long r = raw_syscall6(RS_PROCESS_VM_WRITEV,
+                          0, (long)&local, 1, (long)&remote, 1, 0);
+    return r == (long) n;
 }
 
 uintptr_t phantom_find_module(const char* name) {
